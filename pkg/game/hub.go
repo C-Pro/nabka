@@ -127,6 +127,7 @@ type fortressCoords struct {
 
 // Hub maintains the set of active clients, tracks world state (cars, users, accounts, police), and broadcasts messages via an actor loop.
 type Hub struct {
+	seasonClock    func() time.Time
 	sequence       uint64
 	policeSeq      uint64
 	started        time.Time
@@ -175,6 +176,9 @@ func nextVladivostokNoonDelay(now time.Time) time.Duration {
 
 // NewHub creates and starts a new Hub instance.
 func NewHub(parentCtx context.Context, allowedCars ...string) *Hub {
+	return newHub(parentCtx, nil, allowedCars...)
+}
+func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars ...string) *Hub {
 	ctx, cancel := context.WithCancel(parentCtx)
 	worldCfg := loadWorldMapConfig()
 	allowedMap := make(map[string]struct{})
@@ -203,7 +207,11 @@ func NewHub(parentCtx context.Context, allowedCars ...string) *Hub {
 		panic(fmt.Sprintf("failed to initialize police manager: %v", err))
 	}
 
+	if seasonClock != nil {
+		pm.setChristmas(isChristmas(seasonClock()))
+	}
 	h := &Hub{
+		seasonClock:    seasonClock,
 		started:        time.Now(),
 		clients:        make(map[string]*Client),
 		cars:           make(map[string]*CarState),
@@ -1350,6 +1358,9 @@ func formatDurationMMSS(sec float64) string {
 func (h *Hub) stepSimulationLocked(dt float64) {
 	if dt <= 0 || !IsFinite(dt) {
 		return
+	}
+	if h.seasonClock != nil {
+		h.police.setChristmas(isChristmas(h.seasonClock()))
 	}
 	res := h.police.Step(dt, h.users, h.cars)
 

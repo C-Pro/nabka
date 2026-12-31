@@ -626,6 +626,25 @@ export const SoundManager = {
         } catch (e) {}
     },
 
+    async setWinterWind(enabled) {
+        if (!this.ambienceGain || this.windEnabled === enabled) return;
+        this.windEnabled = enabled;
+        if (!enabled) {
+            this.windSource?.stop();
+            this.windSource?.disconnect();
+            this.windSource = null;
+            return;
+        }
+        const buffer = await this.loadAudioBuffer('audio/winter-wind.mp3');
+        if (!buffer || !this.windEnabled || this.windSource) return;
+        const source = this.ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+        source.connect(this.ambienceGain);
+        source.start();
+        this.windSource = source;
+    },
+
     startAmbienceLoop() {
         if (!this.ctx || !this.ambienceBuffer) return;
         if (this.ambienceSource) {

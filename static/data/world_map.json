@@ -1669,8 +1669,8 @@
       "name": "Subaru Forester STI",
       "model": "models/forrester.glb",
       "colorHex": 14427686,
-      "x": 80.32,
-      "z": 57.74,
+      "x": 93,
+      "z": 46,
       "rotY": 3.14,
       "y": 0.13
     },
@@ -1679,8 +1679,8 @@
       "name": "Suzuki Jimny",
       "model": "models/jimny.glb",
       "colorHex": 16096779,
-      "x": 72.68,
-      "z": 57.67,
+      "x": 87,
+      "z": 46,
       "rotY": 0,
       "y": 0.27
     },

@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPoliceManager_PatrolRoutesCollisionFreeAndSpeedBounded(t *testing.T) {
@@ -1169,5 +1170,42 @@ func TestPoliceManager_FineStopOfficerWalk66666Vs5MinBanAndDisconnectBan(t *test
 		if strings.HasPrefix(c.ID, "dps_") {
 			t.Fatalf("expected dynamic dps officer removed on disconnect, still found %+v", c)
 		}
+	}
+}
+
+func TestChristmasPatrol(t *testing.T) {
+	start := time.Date(2026, 11, 30, 14, 0, 0, 0, time.UTC)
+	end := time.Date(2027, 1, 31, 14, 0, 0, 0, time.UTC)
+	if isChristmas(start.Add(-time.Second)) || !isChristmas(start) || !isChristmas(end.Add(-time.Second)) || isChristmas(end) {
+		t.Fatal("incorrect Vladivostok holiday dates")
+	}
+	pm, err := NewPoliceManager(loadWorldMapConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := pm.policeCars[0]
+	cop := pm.footCops[0]
+	users := map[string]*UserState{"driver": {Username: "driver", Mode: ModeDriving, CarID: "car_0"}, "walker": {Username: "walker", Mode: ModePedestrian, X: cop.x, Z: cop.z}}
+	cars := map[string]*CarState{"car_0": {CarID: "car_0", Driver: "driver", X: pc.x, Z: pc.z + 15, Speed: 20, VZ: 20}}
+	pm.Step(.05, users, cars)
+	if len(pm.activeChases) == 0 {
+		t.Fatal("expected a normal speeding chase")
+	}
+	pm.SetVehicleBan("car_1", 60)
+	pm.setChristmas(true)
+	for range 100 {
+		cars["car_0"].X = pc.x
+		cars["car_0"].Z = pc.z + 10
+		users["walker"].X = cop.x
+		users["walker"].Z = cop.z
+		pm.Step(.05, users, cars)
+		if len(pm.activeChases)+len(pm.activeEncountersByUser)+len(pm.activeFineStops) != 0 || pm.IsVehicleBanned("car_1") || !pm.StateMsg(1).Christmas {
+			t.Fatal("holiday patrol should let players go")
+		}
+	}
+	pm.setChristmas(false)
+	pm.Step(.05, users, cars)
+	if len(pm.activeChases) == 0 || pm.StateMsg(2).Christmas {
+		t.Fatal("enforcement did not resume")
 	}
 }

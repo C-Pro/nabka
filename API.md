@@ -410,10 +410,14 @@ Broadcast whenever a player's authoritative wallet changes (e.g., dialogue fine 
 | `source_id` | `string` | *(Optional)* Originating cop or police car ID |
 
 #### Police World State (`police_state`, Server -> Clients)
+
+The server includes the boolean `christmas` in every baseline and update. Apply it only with an accepted sequence. Older servers omit it, which means false. From December 1 through January 31 (UTC+10), officers patrol without starting encounters, chases or fines. Entering the season clears pending stops, dialogues and vehicle bans. Clients dismiss police prompts and show nearby greetings without requiring a response. The seasonal tree collider is centered on the map’s `plaza_fountain` slab with radius 2 and height 14 in world units.
+
 Sent on join baseline and broadcast at `20 Hz` to all connected clients:
 ```json
 {
   "type": "police_state",
+  "christmas": false,
   "sequence": 42,
   "sample_time_ms": 2100,
   "foot_cops": [

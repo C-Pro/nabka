@@ -383,10 +383,10 @@ export function getTier4Tests() {
             name: 'Scenario 1: Dual headless Chromium browsers join, render WebGL world & patrolling police',
             tier: 4,
             async run({ binaryPath, headed }) {
-                await withServer({ binaryPath }, async (srv) => {
+                await withServer({ binaryPath, season: 'christmas' }, async (srv) => {
                     const browser = await launchBrowser({ headed });
                     const pA = await createTrackedPage(browser);
-                    const pB = await createTrackedPage(browser);
+                    const pB = await createTrackedPage(browser, { contextOptions: { hasTouch: true } });
                     const { client: obs } = await connectWs(srv.wsUrl, uniqueUsername('t4_obs1'));
                     try {
                         const userA = uniqueUsername('brA');
@@ -412,6 +412,13 @@ export function getTier4Tests() {
                             })
                         ]);
 
+                        for (const { page } of [pA, pB]) {
+                            await page.waitForFunction(() => window.World.scene.getObjectByName('christmas_tree')
+                                && [...window.GAME_STATE.policeCops.values()].some(c => c.head.getObjectByName('Santa')));
+                        }
+                        await pA.page.keyboard.down('w');
+                        await pB.page.locator('#btn-action-jump').tap({ timeout: 5000 });
+                        await pA.page.keyboard.up('w');
                         assert(canvasCheckA && canvasCheckB, 'WebGL canvas rendered on both browsers');
                         assertEqual(parseMoneyText(hudA), INITIAL_PLAYER_MONEY);
                         assertEqual(parseMoneyText(hudB), INITIAL_PLAYER_MONEY);

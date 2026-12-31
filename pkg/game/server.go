@@ -19,6 +19,7 @@ import (
 
 // ServerConfig configures the game WebSocket server.
 type ServerConfig struct {
+	SeasonClock         func() time.Time
 	Addr                string
 	InactivityTimeout   time.Duration
 	WriteTimeout        time.Duration
@@ -68,7 +69,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	hub := NewHub(ctx)
+	hub := newHub(ctx, cfg.SeasonClock)
 
 	if !cfg.DisableStatic && cfg.StaticFS == nil {
 		cfg.StaticFS = nabka.FS()

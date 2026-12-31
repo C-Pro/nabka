@@ -60,6 +60,7 @@ function sleep(ms) {
 
 export async function startServer({
     binaryPath,
+    season = 'normal',
     diskStatic = false,
     repoRoot = REPO_ROOT,
     buildId = '',
@@ -74,7 +75,7 @@ export async function startServer({
     for (let attempt = 1; attempt <= maxBindRetries; attempt++) {
         const port = await allocatePort();
         const cwd = diskStatic ? repoRoot : os.tmpdir();
-        const env = { ...process.env, PORT: String(port) };
+        const env = { ...process.env, NABKA_SEASON: season, PORT: String(port) };
         if (buildId) env.BUILD_ID = buildId;
 
         const logLines = [];

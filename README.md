@@ -28,6 +28,7 @@ Explore the waterfront promenade overlooking Amur Bay in third-person view, swim
   - Real-time midday cannon blast at 12:00 Vladivostok time (VLAT, UTC+10) from the coastal battery.
   - Branching quest line with Captain Mikhalych to earn the honorary privilege to fire the cannon (50,000 ₽ fee) with synchronized multiplayer explosion, smoke, and audio.
 - 🗣️ **Local Slang & Branching NPC Dialogue**: Interact with Vladivostok characters (*Дэн с Зелёнки*, *Тётя Роза*, *Капитан Михалыч*, *Синоптик Игорь*, *Алиса с Фокина*, *Яхтсмен Макс*, etc.) with authentic multi-stage dialogues, local lore, and quest lines.
+- 🎄 **Christmas on the embankment** runs December 1 through January 31 in Vladivostok (UTC+10). Snow, winter wind and a decorated tree appear on the plaza. Santa patrols wish players happy holidays and let them pass. For local previews, run the server with `NABKA_SEASON=christmas` or `NABKA_SEASON=normal`. Leave it unset for automatic switching.
 - 🌅 **Dynamic Day/Night & Weather**: Real-time Vladivostok time clock (VLAT, UTC+10) with automatic dawn, day, sunset over Amur Bay, dusk, and night lighting transitions, activating street lights and stadium spotlights.
 - 🌐 **Stateful Multiplayer**: Low-latency WebSocket synchronization via binary MessagePack (`msgpack`), client-side dead-reckoning and interpolation, live chat, and server-authoritative world entities (players, vehicles, quest events).
 

@@ -128,6 +128,7 @@ export function createGameState(overrides = {}) {
         activeNpcChat: null,
         policeCops: overrides.policeCops || new Map(),
         policeCars: overrides.policeCars || new Map(),
+        christmas: false,
         policeStateSequence: -1,
         activePoliceEncounter: null,
         activePoliceChases: overrides.activePoliceChases || new Map(),
@@ -340,6 +341,7 @@ export function applyPoliceStateSnapshot(state, msg) {
         state.policeStateSequence = seq;
     }
 
+    state.christmas = msg.christmas === true;
     if (!(state.policeCops instanceof Map)) state.policeCops = new Map();
     if (!(state.policeCars instanceof Map)) state.policeCars = new Map();
     if (!(state.activePoliceChases instanceof Map)) state.activePoliceChases = new Map();

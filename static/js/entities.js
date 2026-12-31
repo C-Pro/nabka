@@ -1,4 +1,5 @@
 import { renderVehiclePose, resetVehiclePose, VehicleSnapshotBuffer, smoothingAlpha } from './vehicle-motion.js';
+import { dressOfficer } from './christmas.js';
 import { GAME_STATE, isGameplayInputSuspended, applyPoliceStateSnapshot, isLocalPlayerChased, resetPoliceState, getVehicleBanRemainingSec, formatBanCountdown, getLocalChaseType } from './state.js';
 import { PhysicsEngine, WorldVehiclePhysics, stepWorldVehiclePhysics, getVehicleCollisionCircles, getMinVehicleCircleGap, applyVehicleImpulse, POLICE_CAR_SPECS, SEA_SURFACE_Y, getWaterDepthAt, getTargetSwimY, MIN_SWIM_X, SHORE_X } from './physics.js';
 import { TextureFactory } from './textures.js';
@@ -1723,6 +1724,10 @@ export function replicatePoliceState(msg) {
     const res = applyPoliceStateSnapshot(GAME_STATE, msg);
     if (!res.applied) return false;
 
+    if (GAME_STATE.christmas && (GAME_STATE.activePoliceEncounter || GAME_STATE.policeFineSequence?.active)) {
+        closeNpcDialogue({ force: true });
+    }
+    SoundManager.setWinterWind(GAME_STATE.christmas);
     for (const removedCop of res.removedCops) {
         disposePoliceEntity(removedCop);
     }
@@ -1784,6 +1789,10 @@ export function replicatePoliceState(msg) {
             }
         }
 
+        if (cop.festive !== GAME_STATE.christmas) {
+            dressOfficer(cop.head, GAME_STATE.christmas);
+            cop.festive = GAME_STATE.christmas;
+        }
         cop.target = {
             x: cop.x,
             y: cop.y,
@@ -1865,6 +1874,15 @@ export function replicatePoliceState(msg) {
     return true;
 }
 
+let nextGreeting = 0;
+function greetNearby(entity, now, name) {
+    if (!GAME_STATE.christmas || now < nextGreeting || !Player.position) return;
+    const distance = Math.hypot(entity.x - Player.position.x, entity.z - Player.position.z);
+    if (distance > (GAME_STATE.inVehicle ? 15 : 6)) return;
+    nextGreeting = now + 30000;
+    showToast(`🎅 ${name}: С праздниками! Счастливого пути!`, 'amber', 3500);
+}
+
 export function updatePoliceEntities(dt, elapsed = 0, remotePlayersMap = null) {
     const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
         ? performance.now()
@@ -1873,6 +1891,7 @@ export function updatePoliceEntities(dt, elapsed = 0, remotePlayersMap = null) {
     if (GAME_STATE.policeCops instanceof Map) {
         for (const cop of GAME_STATE.policeCops.values()) {
             const target = cop.target || cop;
+            greetNearby(target, now, cop.name || 'Полицейский');
             const ageSec = Math.min(0.25, Math.max(0, (now - (target.timestamp || now)) / 1000));
             const predX = target.x + (target.vx || 0) * ageSec;
             const predZ = target.z + (target.vz || 0) * ageSec;
@@ -1937,6 +1956,7 @@ export function updatePoliceEntities(dt, elapsed = 0, remotePlayersMap = null) {
     if (GAME_STATE.policeCars instanceof Map) {
         const redPhase = Math.floor(elapsed * 8) % 2 === 0;
         for (const car of GAME_STATE.policeCars.values()) {
+            greetNearby(car.target || car, now, 'ДПС');
             if (car.snapshotBuffer) {
                 const pose = car.snapshotBuffer.sample(now, 20);
                 if (pose) {

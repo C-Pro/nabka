@@ -1,3 +1,4 @@
+import { updateChristmas } from './christmas.js';
 import { smoothingAlpha } from './vehicle-motion.js';
 import { GAME_STATE, DEFAULT_WALK_PITCH, loadGameData } from './state.js';
 import { World } from './world.js';
@@ -186,6 +187,7 @@ function gameLoop() {
         }
     }
 
+    updateChristmas(GAME_STATE.christmas, World.scene, activeWorldMap, elapsed, Player.position);
     World.animateEnvironment(elapsed, dt, Player.position);
     updateThirdPersonCamera(dt);
     World.updateUnderwaterAtmosphere(World.camera, Player);

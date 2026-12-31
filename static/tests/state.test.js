@@ -1685,6 +1685,15 @@ describe('Pet Selection (Dog Dunya / Cat Berik) and Persistence', () => {
             expect(state.money).toBe(-18000);
         });
 
+        test('older snapshots cannot undo a season change', () => {
+            const state = createGameState();
+            applyPoliceStateSnapshot(state, { sequence: 2, christmas: true });
+            applyPoliceStateSnapshot(state, { sequence: 1, christmas: false });
+            expect(state.christmas).toBe(true);
+            applyPoliceStateSnapshot(state, { sequence: 3, christmas: false });
+            expect(state.christmas).toBe(false);
+        });
+
         test('applyPoliceStateSnapshot enforces monotonic sequence, syncs chases, and tracks removals', () => {
             const state = createGameState({ username: 'Вован-с-Чуркина' });
 

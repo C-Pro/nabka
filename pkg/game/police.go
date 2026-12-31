@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"nabka"
 )
@@ -108,6 +110,7 @@ type worldCollider struct {
 }
 
 type worldMapConfig struct {
+	tree          worldCollider
 	vehicleIDs    []string
 	vehicleMasses map[string]float64
 	fortress      fortressCoords
@@ -245,6 +248,7 @@ func loadWorldMapConfig() worldMapConfig {
 	}
 
 	var parsed struct {
+		Terrain  []rawEntity
 		Vehicles []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -277,6 +281,11 @@ func loadWorldMapConfig() worldMapConfig {
 		return cfg
 	}
 
+	for _, slab := range parsed.Terrain {
+		if slab.ID == "plaza_fountain" {
+			cfg.tree = worldCollider{id: "christmas_tree", isCircle: true, x: slab.X, z: slab.Z, radius: 2, height: 14}
+		}
+	}
 	for _, v := range parsed.Vehicles {
 		if v.ID == "" || strings.HasPrefix(v.ID, "police_car") {
 			continue
@@ -710,6 +719,7 @@ type PoliceSnapshot struct {
 
 // PoliceManager owns authoritative foot policemen, police cars, encounters, chases, and 3-circle vehicle collisions.
 type PoliceManager struct {
+	christmas              bool
 	worldCfg               worldMapConfig
 	scenarios              []PoliceScenario
 	trafficScenarios       map[string]PoliceScenario
@@ -728,6 +738,44 @@ type PoliceManager struct {
 	roadEdges              [][]float64
 	simTimeSec             float64
 	encounterSeq           uint64
+}
+
+var vladivostok = time.FixedZone("VLAT", 10*3600)
+
+func isChristmas(now time.Time) bool {
+	m := now.In(vladivostok).Month()
+	return m == time.December || m == time.January
+}
+
+// Release everyone at midnight, including drivers held in a traffic stop.
+func (pm *PoliceManager) setChristmas(on bool) {
+	if pm.christmas == on {
+		return
+	}
+	pm.christmas = on
+	tree := pm.worldCfg.tree
+	if !on {
+		pm.worldCfg.colliders = slices.DeleteFunc(pm.worldCfg.colliders, func(c worldCollider) bool { return c.id == tree.id && tree.id != "" })
+		return
+	}
+	if tree.radius > 0 {
+		pm.worldCfg.colliders = append(pm.worldCfg.colliders, tree)
+	}
+	clear(pm.activeEncountersByID)
+	clear(pm.activeEncountersByUser)
+	clear(pm.activeFineStops)
+	clear(pm.activeChases)
+	clear(pm.footPursuits)
+	clear(pm.vehicleBans)
+	pm.footCops = slices.DeleteFunc(pm.footCops, func(c *footCopEntity) bool { return c.isCarOfficer })
+	for _, cop := range pm.footCops {
+		cop.state = CopStatePatrol
+		cop.targetUser = ""
+		cop.anim = AnimWalk
+	}
+	for _, pc := range pm.policeCars {
+		pm.endChase(pc, "", "target_disconnected", 0)
+	}
 }
 
 // NewPoliceManager initializes foot policemen, patrolling police cars, world colliders, and Russian dialogue scenarios.
@@ -990,6 +1038,7 @@ func (pm *PoliceManager) StateMsg(sequence uint64) OutboundPoliceStateMsg {
 		})
 	}
 	return OutboundPoliceStateMsg{
+		Christmas:    pm.christmas,
 		Type:         TypePoliceState,
 		Sequence:     sequence,
 		SampleTimeMS: pm.SimTimeMS(),
@@ -1450,6 +1499,9 @@ func (pm *PoliceManager) stepFootCops(dt float64, users map[string]*UserState, c
 				continue
 			}
 			pm.advanceFootCopPatrol(cop, dt)
+			if pm.christmas {
+				continue
+			}
 
 			// Scan for nearest eligible pedestrian within FootCopDetectRadius
 			bestUser := ""
@@ -2304,6 +2356,9 @@ func (pm *PoliceManager) stepPoliceCars(dt float64, users map[string]*UserState,
 	// 2. Detect new speeding targets and assign/join/split police cars
 	activeAtScanStart := len(pm.activeChases) > 0
 	for _, cid := range carIDs {
+		if pm.christmas {
+			break
+		}
 		car := cars[cid]
 		if car == nil || car.Driver == "" {
 			continue
@@ -2511,7 +2566,7 @@ func (pm *PoliceManager) stepPoliceCars(dt float64, users map[string]*UserState,
 	}
 
 	// Trigger chase mode immediately if any driving player bumped into a patrolling police car
-	if len(bumpedTargets) > 0 {
+	if !pm.christmas && len(bumpedTargets) > 0 {
 		bumpedUsers := make([]string, 0, len(bumpedTargets))
 		for uname := range bumpedTargets {
 			bumpedUsers = append(bumpedUsers, uname)

@@ -23,6 +23,7 @@ func main() {
 	slog.SetDefault(logger)
 
 	cfg := game.ServerConfig{
+		SeasonClock:         time.Now,
 		Addr:                addr,
 		InactivityTimeout:   30 * time.Second,
 		WriteTimeout:        5 * time.Second,
@@ -31,6 +32,12 @@ func main() {
 		AllowAllOrigins:     true,
 	}
 
+	switch os.Getenv("NABKA_SEASON") {
+	case "christmas":
+		cfg.SeasonClock = func() time.Time { return time.Date(2026, time.December, 25, 0, 0, 0, 0, time.UTC) }
+	case "normal":
+		cfg.SeasonClock = nil
+	}
 	if _, err := os.Stat("static/index.html"); err == nil {
 		cfg.StaticFS = os.DirFS("static")
 		slog.Info("Serving static assets from local disk directory (static/)")

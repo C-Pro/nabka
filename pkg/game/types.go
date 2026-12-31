@@ -286,6 +286,7 @@ type VehicleBanState struct {
 
 // OutboundPoliceStateMsg broadcasts authoritative police world state at 20 Hz and on join baseline.
 type OutboundPoliceStateMsg struct {
+	Christmas    bool                 `msgpack:"christmas"`
 	Type         string               `msgpack:"type"`
 	Sequence     uint64               `msgpack:"sequence"`
 	SampleTimeMS int64                `msgpack:"sample_time_ms"`
