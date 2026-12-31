@@ -114,10 +114,21 @@ export function applyCasualAirAcceleration(
     const maxTurn = (Number.isFinite(steerRate) ? steerRate : CASUAL_AIR_STEER_RATE) * s * dt;
 
     let speed = Math.hypot(velocity.x, velocity.z);
-    const effectiveAccel = speed < base ? Math.max(accelVal, base) : accelVal;
-    const boost = effectiveAccel * s * dt;
+    const rampAccel = Math.max(accelVal, base);
+    let deltaSpeed;
+    if (speed < base && rampAccel > accelVal) {
+        const gap = base - speed;
+        const timeToBase = gap / (rampAccel * s);
+        if (dt <= timeToBase) {
+            deltaSpeed = rampAccel * s * dt;
+        } else {
+            deltaSpeed = gap + accelVal * s * (dt - timeToBase);
+        }
+    } else {
+        deltaSpeed = accelVal * s * dt;
+    }
     if (speed <= 1e-4) {
-        const startSpeed = Math.min(cap, boost);
+        const startSpeed = Math.min(cap, deltaSpeed);
         velocity.x = unitX * startSpeed;
         velocity.z = unitZ * startSpeed;
         return velocity;
@@ -129,7 +140,7 @@ export function applyCasualAirAcceleration(
     delta = Math.atan2(Math.sin(delta), Math.cos(delta));
     const turn = Math.max(-maxTurn, Math.min(maxTurn, delta));
     const newAngle = currentAngle + turn;
-    speed = Math.min(cap, speed + boost);
+    speed = Math.min(cap, speed + deltaSpeed);
     velocity.x = Math.sin(newAngle) * speed;
     velocity.z = Math.cos(newAngle) * speed;
     return velocity;

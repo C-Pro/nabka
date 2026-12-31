@@ -848,15 +848,31 @@ func (h *Hub) run() {
 					continue
 				}
 
+				modified := false
 				if h.playerBounds.maxX > h.playerBounds.minX && h.playerBounds.maxZ > h.playerBounds.minZ {
 					clampedX := math.Max(h.playerBounds.minX, math.Min(h.playerBounds.maxX, c.move.X))
 					clampedZ := math.Max(h.playerBounds.minZ, math.Min(h.playerBounds.maxZ, c.move.Z))
 					if clampedX != c.move.X || clampedZ != c.move.Z {
 						c.move.X = clampedX
 						c.move.Z = clampedZ
+						modified = true
+					}
+					if (c.move.X <= h.playerBounds.minX && c.move.VX < 0) || (c.move.X >= h.playerBounds.maxX && c.move.VX > 0) {
+						c.move.VX = 0
+						modified = true
+					}
+					if (c.move.Z <= h.playerBounds.minZ && c.move.VZ < 0) || (c.move.Z >= h.playerBounds.maxZ && c.move.VZ > 0) {
+						c.move.VZ = 0
+						modified = true
 					}
 				}
-				c.data, _ = msgpack.Marshal(c.move)
+				if modified || len(c.data) == 0 {
+					data, err := msgpack.Marshal(c.move)
+					if err != nil {
+						continue
+					}
+					c.data = data
+				}
 
 				// If user was previously driving a car, release that car as parked
 				var prevCar *CarState

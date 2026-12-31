@@ -8,6 +8,7 @@ import { World } from './world.js';
 import { completePOI, triggerPlayerSpeech, showToast, closeNpcDialogue, dismissInteractionPrompt, showLocalLabels, hideLocalLabels, LOCAL_LABEL_EXIT_VEHICLE_DURATION_MS, updatePolicePursuitBanner } from './ui.js';
 import { ModelLoader, ModelBuilders } from './models.js';
 import { WALK_SPEED, SPRINT_SPEED, MAX_BUNNYHOP_SPEED, JUMP_SPEED, GRAVITY, AIR_MAX_WISHSPEED, AIR_ACCELERATE, GROUND_FRICTION_FACTOR, computeWishDirection, applyAirAcceleration, applyCasualAirAcceleration, clampHorizontalSpeed } from './bunnyhop.js';
+import { clearJumpAndBrakeInput } from './input.js';
 
 export const Player = {
     group: null,
@@ -181,30 +182,27 @@ export const Player = {
         const minXBound = pBounds.minX ?? MIN_SWIM_X;
         const startX = this.position.x;
         const startZ = this.position.z;
-        const prevSpeed = Math.hypot(this.velocity.x, this.velocity.z);
         const totalDx = this.velocity.x * dt;
         const totalDz = this.velocity.z * dt;
         const moveDist = Math.hypot(totalDx, totalDz);
         const steps = Math.max(1, Math.min(8, Math.ceil(moveDist / 0.35)));
-        const stepDx = totalDx / steps;
-        const stepDz = totalDz / steps;
+        let stepDx = totalDx / steps;
+        let stepDz = totalDz / steps;
         const candidatePos = new THREE.Vector3(startX, this.position.y, startZ);
-        let hitObstacle = false;
-        let hitBoundX = false;
-        let hitBoundZ = false;
+        const pushedNpcs = new Map();
 
         for (let step = 0; step < steps; step++) {
             const rawX = candidatePos.x + stepDx;
             const rawZ = candidatePos.z + stepDz;
             candidatePos.x = Math.max(minXBound, Math.min(pBounds.maxX, rawX));
             candidatePos.z = Math.max(pBounds.minZ, Math.min(pBounds.maxZ, rawZ));
-            if (candidatePos.x !== rawX) {
-                hitObstacle = true;
-                hitBoundX = true;
+            if ((rawX < minXBound && this.velocity.x < 0) || (rawX > pBounds.maxX && this.velocity.x > 0)) {
+                this.velocity.x = 0;
+                stepDx = 0;
             }
-            if (candidatePos.z !== rawZ) {
-                hitObstacle = true;
-                hitBoundZ = true;
+            if ((rawZ < pBounds.minZ && this.velocity.z < 0) || (rawZ > pBounds.maxZ && this.velocity.z > 0)) {
+                this.velocity.z = 0;
+                stepDz = 0;
             }
 
             const preColX = candidatePos.x;
@@ -262,8 +260,7 @@ export const Player = {
                     const nz = dz / dist;
                     candidatePos.x = npc.group.position.x + nx * minDist;
                     candidatePos.z = npc.group.position.z + nz * minDist;
-                    npc.group.position.x -= nx * 0.08;
-                    npc.group.position.z -= nz * 0.08;
+                    pushedNpcs.set(npc, { nx, nz });
                 }
             }
 
@@ -281,37 +278,32 @@ export const Player = {
                 }
             }
 
-            const postColX = Math.max(minXBound, Math.min(pBounds.maxX, candidatePos.x));
-            const postColZ = Math.max(pBounds.minZ, Math.min(pBounds.maxZ, candidatePos.z));
-            if (Math.hypot(postColX - preColX, postColZ - preColZ) > 1e-6) {
-                hitObstacle = true;
+            candidatePos.x = Math.max(minXBound, Math.min(pBounds.maxX, candidatePos.x));
+            candidatePos.z = Math.max(pBounds.minZ, Math.min(pBounds.maxZ, candidatePos.z));
+
+            const pushX = candidatePos.x - preColX;
+            const pushZ = candidatePos.z - preColZ;
+            const pushLen = Math.hypot(pushX, pushZ);
+            if (pushLen > 1e-6) {
+                const nx = pushX / pushLen;
+                const nz = pushZ / pushLen;
+                const vn = this.velocity.x * nx + this.velocity.z * nz;
+                if (vn < 0) {
+                    this.velocity.x -= vn * nx;
+                    this.velocity.z -= vn * nz;
+                    stepDx = (this.velocity.x * dt) / steps;
+                    stepDz = (this.velocity.z * dt) / steps;
+                }
             }
-            candidatePos.x = postColX;
-            candidatePos.z = postColZ;
         }
 
         this.position.x = candidatePos.x;
         this.position.z = candidatePos.z;
-
-        if (hitObstacle && dt > 1e-6) {
-            const actualVx = (candidatePos.x - startX) / dt;
-            const actualVz = (candidatePos.z - startZ) / dt;
-            const actualSpeed = Math.hypot(actualVx, actualVz);
-            if (prevSpeed <= 1e-6 || actualSpeed <= 1e-6) {
-                this.velocity.x = 0;
-                this.velocity.z = 0;
-            } else if (actualSpeed <= prevSpeed) {
-                this.velocity.x = actualVx;
-                this.velocity.z = actualVz;
-            } else {
-                const scale = prevSpeed / actualSpeed;
-                this.velocity.x = actualVx * scale;
-                this.velocity.z = actualVz * scale;
-            }
-            if (hitBoundX) this.velocity.x = 0;
-            if (hitBoundZ) this.velocity.z = 0;
-            clampHorizontalSpeed(this.velocity, MAX_BUNNYHOP_SPEED);
+        for (const [npc, dir] of pushedNpcs) {
+            npc.group.position.x -= dir.nx * 0.08;
+            npc.group.position.z -= dir.nz * 0.08;
         }
+        clampHorizontalSpeed(this.velocity, MAX_BUNNYHOP_SPEED);
 
         const supportY = PhysicsEngine.getSupportHeightAt(this.position.x, this.position.z, this.position.y, 0.42, World.vehicles, GAME_STATE.inVehicle);
         const waterDepth = getWaterDepthAt(this.position.x, this.position.z);
@@ -323,6 +315,7 @@ export const Player = {
         if (Math.abs(targetSwimBlend - this.swimBlend) < 0.002) this.swimBlend = targetSwimBlend;
         this.isSwimming = this.swimBlend > 0.45;
 
+        let postStepInWater = inWater;
         if (inWater) {
             const idealSwimY = Math.min(getTargetSwimY(this.position.x, this.position.z), SEA_SURFACE_Y - 1.4);
             const desiredY = supportY + (idealSwimY - supportY) * this.swimBlend;
@@ -348,7 +341,10 @@ export const Player = {
             } else {
                 this.isGrounded = false;
             }
-            if (this.isGrounded && GAME_STATE.keys.space && !this.isSwimming && !inWater && !inputSuspended) {
+            const landedInWater = this.isInWater();
+            if (landedInWater) {
+                postStepInWater = true;
+            } else if (this.isGrounded && GAME_STATE.keys.space && !this.isSwimming && !inputSuspended) {
                 // Re-jump immediately on landing to avoid a 1-frame grounded animation/network glitch.
                 this._applyJumpImpulse();
                 SoundManager.playActionSound('jump');
@@ -366,7 +362,7 @@ export const Player = {
         this.group.rotation.x = pronePitch;
         this.head.rotation.x = -0.42 * this.swimBlend;
 
-        const inAir = !this.isGrounded && !inWater && this.swimBlend < 0.05;
+        const inAir = !this.isGrounded && !postStepInWater && this.swimBlend < 0.05;
         if (this.isSwimming) this.emoteTimer = 0;
         if (this.emoteTimer > 0 && !this.isSwimming) {
             this.emoteTimer -= dt;
@@ -1064,7 +1060,8 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
             }
         }
         GAME_STATE.inVehicle = null;
-        GAME_STATE.keys.w = GAME_STATE.keys.s = GAME_STATE.keys.space = GAME_STATE.keys.handbrake = false;
+        clearJumpAndBrakeInput();
+        GAME_STATE.keys.w = GAME_STATE.keys.s = false;
         SoundManager.updateVehicleAudio(null, false, false, false, false);
         if (speedBox) {
             speedBox.classList.add('hidden');
@@ -1099,6 +1096,7 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
             closeNpcDialogue();
         }
         GAME_STATE.inVehicle = carObj;
+        clearJumpAndBrakeInput();
         if (carObj.headBeam) carObj.headBeam.intensity = GAME_STATE.headlightsOn ? 1.8 : 0;
         hideLocalLabels();
         carObj.snapshotBuffer = null;

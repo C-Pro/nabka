@@ -68,6 +68,17 @@ const PREVENTED_GAMEPLAY_CODES = [
     'Space', 'ControlRight', 'Numpad0', 'KeyB'
 ];
 
+export function clearJumpAndBrakeInput() {
+    activeBrakeKeys.clear();
+    inputSources.keyboard.space = false;
+    inputSources.keyboard.handbrake = false;
+    inputSources.touchButtons.space = false;
+    syncGameStateKeys();
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+        document.getElementById('btn-action-jump')?.classList?.remove('touch-active');
+    }
+}
+
 export function clearMovementInput() {
     activeBrakeKeys.clear();
     inputSources.keyboard.w = false;
@@ -279,13 +290,17 @@ export function bindInputControls(worldMap = {}) {
         if (code === 'KeyD' || code === 'ArrowRight') inputSources.keyboard.d = true;
         if (code === 'ShiftLeft' || code === 'ShiftRight') inputSources.keyboard.shift = true;
         if (code === 'Space') {
-            inputSources.keyboard.space = true;
-            syncGameStateKeys();
-            if (!e.repeat) Player.jump(MultiplayerClient);
+            if (!e.repeat) {
+                inputSources.keyboard.space = true;
+                syncGameStateKeys();
+                Player.jump(MultiplayerClient);
+            }
         } else if (ALT_HANDBRAKE_CODES.includes(code)) {
-            activeBrakeKeys.add(code);
-            inputSources.keyboard.handbrake = true;
-            syncGameStateKeys();
+            if (!e.repeat) {
+                activeBrakeKeys.add(code);
+                inputSources.keyboard.handbrake = true;
+                syncGameStateKeys();
+            }
         } else {
             syncGameStateKeys();
         }

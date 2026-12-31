@@ -407,6 +407,7 @@ func TestPedestrianBoundsAndSpeedClamp(t *testing.T) {
 	_, _ = readNextMsgSkipPolice(t, p2, time.Second)
 	_, _ = readNextMsgSkipPolice(t, p1, time.Second)
 
+	// 1. Out-of-bounds corner with outward velocity zeroes both outward components
 	move := map[string]any{
 		"type": "move",
 		"mode": "pedestrian",
@@ -414,7 +415,7 @@ func TestPedestrianBoundsAndSpeedClamp(t *testing.T) {
 		"y":    0.5,
 		"z":    -999.0,
 		"vx":   60.0,
-		"vz":   80.0,
+		"vz":   -80.0,
 		"yaw":  0.0,
 		"anim": "jump",
 	}
@@ -434,8 +435,8 @@ func TestPedestrianBoundsAndSpeedClamp(t *testing.T) {
 	if rx != 294.0 || rz != -170.0 {
 		t.Fatalf("expected broadcast coords clamped to (294, -170), got (%v, %v)", rx, rz)
 	}
-	if gotSpeed := math.Hypot(rvx, rvz); math.Abs(gotSpeed-MaxPedestrianSpeed) > 1e-5 {
-		t.Fatalf("expected broadcast speed clamped to %v, got %v (vx=%v, vz=%v)", MaxPedestrianSpeed, gotSpeed, rvx, rvz)
+	if rvx != 0.0 || rvz != 0.0 {
+		t.Fatalf("expected outward broadcast velocity zeroed to (0, 0), got (%v, %v)", rvx, rvz)
 	}
 
 	snap := srv.Hub().Snapshot()
@@ -446,8 +447,65 @@ func TestPedestrianBoundsAndSpeedClamp(t *testing.T) {
 	if u.X != 294.0 || u.Z != -170.0 {
 		t.Fatalf("expected snapshot coords clamped to (294, -170), got (%v, %v)", u.X, u.Z)
 	}
-	if gotSpeed := math.Hypot(u.VX, u.VZ); math.Abs(gotSpeed-MaxPedestrianSpeed) > 1e-5 {
-		t.Fatalf("expected snapshot speed clamped to %v, got %v (vx=%v, vz=%v)", MaxPedestrianSpeed, gotSpeed, u.VX, u.VZ)
+	if u.VX != 0.0 || u.VZ != 0.0 {
+		t.Fatalf("expected outward snapshot velocity zeroed to (0, 0), got (%v, %v)", u.VX, u.VZ)
+	}
+
+	// 2. Out-of-bounds X only zeroes outward VX while preserving tangential VZ (already speed-clamped)
+	slideMove := map[string]any{
+		"type": "move",
+		"mode": "pedestrian",
+		"x":    999.0,
+		"y":    0.5,
+		"z":    0.0,
+		"vx":   60.0,
+		"vz":   80.0,
+		"yaw":  0.0,
+		"anim": "jump",
+	}
+	if err := sendMsgPack(t, p1, slideMove); err != nil {
+		t.Fatalf("failed to send slide move: %v", err)
+	}
+	received, err = readMsgOfType(t, p2, TypeMove, 2*time.Second)
+	if err != nil {
+		t.Fatalf("observer failed to receive slide move: %v", err)
+	}
+	rx, _ = received["x"].(float64)
+	rvx, _ = received["vx"].(float64)
+	rvz, _ = received["vz"].(float64)
+	wantVZ := 0.8 * MaxPedestrianSpeed
+	if rx != 294.0 || rvx != 0.0 || math.Abs(rvz-wantVZ) > 1e-5 {
+		t.Fatalf("expected slide move (x=294, vx=0, vz=%v), got (x=%v, vx=%v, vz=%v)", wantVZ, rx, rvx, rvz)
+	}
+
+	// 3. In-bounds move preserves coordinates and clamps speed magnitude to MaxPedestrianSpeed
+	inBoundsMove := map[string]any{
+		"type": "move",
+		"mode": "pedestrian",
+		"x":    10.0,
+		"y":    0.5,
+		"z":    10.0,
+		"vx":   60.0,
+		"vz":   80.0,
+		"yaw":  0.0,
+		"anim": "jump",
+	}
+	if err := sendMsgPack(t, p1, inBoundsMove); err != nil {
+		t.Fatalf("failed to send in-bounds move: %v", err)
+	}
+	received, err = readMsgOfType(t, p2, TypeMove, 2*time.Second)
+	if err != nil {
+		t.Fatalf("observer failed to receive in-bounds move: %v", err)
+	}
+	rx, _ = received["x"].(float64)
+	rz, _ = received["z"].(float64)
+	rvx, _ = received["vx"].(float64)
+	rvz, _ = received["vz"].(float64)
+	if rx != 10.0 || rz != 10.0 {
+		t.Fatalf("expected in-bounds coords (10, 10), got (%v, %v)", rx, rz)
+	}
+	if gotSpeed := math.Hypot(rvx, rvz); math.Abs(gotSpeed-MaxPedestrianSpeed) > 1e-5 {
+		t.Fatalf("expected broadcast speed clamped to %v, got %v (vx=%v, vz=%v)", MaxPedestrianSpeed, gotSpeed, rvx, rvz)
 	}
 }
 

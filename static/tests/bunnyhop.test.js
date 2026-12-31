@@ -13,11 +13,13 @@ import {
     applyCasualAirAcceleration,
     clampHorizontalSpeed
 } from '../js/bunnyhop.js';
-import { Player } from '../js/entities.js';
+import { Player, toggleVehicleDrive } from '../js/entities.js';
 import { GAME_STATE } from '../js/state.js';
-import { bindInputControls, clearMovementInput } from '../js/input.js';
+import { bindInputControls, clearMovementInput, clearJumpAndBrakeInput } from '../js/input.js';
 import { PhysicsEngine } from '../js/physics.js';
 import { SoundManager } from '../js/audio.js';
+import { World } from '../js/world.js';
+import { MultiplayerClient } from '../js/network.js';
 
 function createMockPart() {
     return { rotation: { x: 0, y: 0, z: 0 } };
@@ -512,22 +514,262 @@ describe('Player bunny hop integration', () => {
             expect(Player.isGrounded).toBe(true);
             expect(Player.velocity.y).toBe(0);
 
-            dispatch('keydown', 'KeyB');
+            dispatch('keydown', 'ControlRight');
             dispatch('keyup', 'ControlLeft');
+            expect(GAME_STATE.keys.handbrake).toBe(true);
+            dispatch('keydown', 'Numpad0');
+            dispatch('keyup', 'ControlRight');
+            expect(GAME_STATE.keys.handbrake).toBe(true);
+            dispatch('keydown', 'KeyB');
+            dispatch('keyup', 'Numpad0');
             expect(GAME_STATE.keys.handbrake).toBe(true);
             dispatch('keyup', 'KeyB');
             expect(GAME_STATE.keys.handbrake).toBe(false);
 
+            dispatch('keydown', 'ControlLeft');
             dispatch('keydown', 'Space');
             expect(GAME_STATE.keys.space).toBe(true);
+            expect(GAME_STATE.keys.handbrake).toBe(true);
             expect(Player.isGrounded).toBe(false);
             expect(Player.velocity.y).toBeCloseTo(JUMP_SPEED, 6);
             dispatch('keyup', 'Space');
             expect(GAME_STATE.keys.space).toBe(false);
+            expect(GAME_STATE.keys.handbrake).toBe(true);
+            dispatch('keyup', 'ControlLeft');
+            expect(GAME_STATE.keys.handbrake).toBe(false);
         } finally {
             GAME_STATE.isConnected = origConnected;
             globalThis.document = origDocument;
             globalThis.window = origWindow;
+            cleanup();
+        }
+    });
+
+    test('descending across shoreline into water at dt=0.05 does not auto-hop', () => {
+        const origPlay = SoundManager.playActionSound;
+        let jumpSoundCalls = 0;
+        SoundManager.playActionSound = (type) => {
+            if (type === 'jump') jumpSoundCalls++;
+        };
+        const cleanup = setupPlayerForUpdate({ x: -22.1, y: -0.84, z: 22 }, { x: 0, y: -11, z: 0 });
+        try {
+            Player.isGrounded = false;
+            GAME_STATE.keys.space = true;
+            Player.update(0.05, new Map());
+            expect(Player.isInWater()).toBe(true);
+            expect(Player.velocity.y).toBe(0);
+            expect(jumpSoundCalls).toBe(0);
+        } finally {
+            SoundManager.playActionSound = origPlay;
+            cleanup();
+        }
+    });
+
+    test('first-frame wall impact and diagonal slide remove inward normal velocity immediately', () => {
+        // Head-on impact late in the frame (moves 0.18m before touching wall at x = 50.7)
+        const cleanup = setupPlayerForUpdate({ x: 50.0, y: 0.5, z: 0 }, { x: MAX_BUNNYHOP_SPEED, y: 0, z: 0 });
+        try {
+            PhysicsEngine.addBoxCollider(51.2, 0, 1.0, 20, 5.0, false, 'wall', 0, 0, 'wall');
+            Player.isGrounded = false;
+            Player.update(1 / 60, new Map());
+            expect(Player.position.x).toBeLessThan(50.25);
+            expect(Math.abs(Player.velocity.x)).toBeLessThan(1e-6);
+        } finally {
+            cleanup();
+        }
+
+        // Diagonal wall slide preserves tangential Z velocity while zeroing normal X velocity
+        const cleanup2 = setupPlayerForUpdate({ x: 50.0, y: 0.5, z: 0 }, { x: 10, y: 0, z: -10 });
+        try {
+            PhysicsEngine.addBoxCollider(51.2, 0, 1.0, 20, 5.0, false, 'wall', 0, 0, 'wall');
+            Player.isGrounded = false;
+            Player.update(0.05, new Map());
+            expect(Math.abs(Player.velocity.x)).toBeLessThan(1e-6);
+            expect(Player.velocity.z).toBeCloseTo(-10, 4);
+        } finally {
+            cleanup2();
+        }
+    });
+
+    test('NPC push is applied once per update regardless of collision substeps', () => {
+        const origNpcs = World.npcs;
+        const cleanup = setupPlayerForUpdate({ x: 50.0, y: 0.0, z: 0 }, { x: MAX_BUNNYHOP_SPEED, y: 0, z: 0 });
+        try {
+            const npc = { group: { position: { x: 51.0, y: 0, z: 0 } } };
+            World.npcs = [npc];
+            Player.isGrounded = false;
+            Player.update(0.05, new Map());
+            // At 21.75 m/s and dt=0.05 (4 substeps), NPC must move at most 0.08, never 0.32.
+            const npcMoved = Math.hypot(npc.group.position.x - 51.0, npc.group.position.z);
+            expect(npcMoved).toBeGreaterThan(0);
+            expect(npcMoved).toBeLessThanOrEqual(0.08 + 1e-6);
+        } finally {
+            World.npcs = origNpcs;
+            cleanup();
+        }
+    });
+
+    test('casual boost piecewise ramp matches across 20, 60, and 120 Hz without overshooting baseSpeed', () => {
+        const wish = computeWishDirection(1, 0, 0);
+        const runFor = (hz, baseSpeed) => {
+            const dt = 1 / hz;
+            const velocity = { x: 0, z: 0 };
+            for (let i = 0; i < hz * 2; i++) {
+                applyCasualAirAcceleration(velocity, wish, dt, 1, CASUAL_AIR_BOOST_ACCEL, CASUAL_AIR_STEER_RATE, MAX_BUNNYHOP_SPEED, baseSpeed);
+            }
+            return Math.hypot(velocity.x, velocity.z);
+        };
+        const w20 = runFor(20, WALK_SPEED);
+        const w60 = runFor(60, WALK_SPEED);
+        const w120 = runFor(120, WALK_SPEED);
+        expect(w20).toBeCloseTo(w60, 5);
+        expect(w60).toBeCloseTo(w120, 5);
+
+        const s20 = runFor(20, SPRINT_SPEED);
+        const s60 = runFor(60, SPRINT_SPEED);
+        const s120 = runFor(120, SPRINT_SPEED);
+        expect(s20).toBeCloseTo(s60, 5);
+        expect(s60).toBeCloseTo(s120, 5);
+        // After 1s of sprint ramp (14.5) + 1s of boost (3.5) = 18.0 m/s exactly.
+        expect(s60).toBeCloseTo(SPRINT_SPEED + CASUAL_AIR_BOOST_ACCEL, 5);
+    });
+
+    test('vehicle enter/exit clears held Space/handbrake sources and ignores key auto-repeat', () => {
+        const origDocument = globalThis.document;
+        const origWindow = globalThis.window;
+        const origConnected = GAME_STATE.isConnected;
+        const listeners = {};
+        const cleanup = setupPlayerForUpdate({ x: 0, y: 0, z: 22 }, { x: 0, y: 0, z: 0 });
+        try {
+            GAME_STATE.isConnected = true;
+            globalThis.document = {
+                documentElement: { style: { setProperty: () => {} } },
+                activeElement: null,
+                getElementById: () => null,
+                querySelectorAll: () => [],
+                addEventListener: () => {},
+                removeEventListener: () => {}
+            };
+            globalThis.window = {
+                innerWidth: 1280,
+                innerHeight: 720,
+                addEventListener: (ev, fn) => {
+                    listeners[ev] = listeners[ev] || [];
+                    listeners[ev].push(fn);
+                },
+                removeEventListener: () => {}
+            };
+            bindInputControls();
+
+            const dispatch = (ev, code, extra = {}) => {
+                for (const fn of listeners[ev] || []) {
+                    fn({ code, preventDefault: () => {}, stopPropagation: () => {}, ...extra });
+                }
+            };
+
+            const mockCar = {
+                id: 'car_0',
+                name: 'Mark II',
+                group: { position: { x: 0, y: 0, z: 20 }, rotation: { y: 0 } },
+                speed: 0, vx: 0, vz: 0, yawRate: 0, tractionLoss: 0
+            };
+
+            // Hold Space while entering car -> cleared immediately
+            dispatch('keydown', 'Space');
+            expect(GAME_STATE.keys.space).toBe(true);
+            toggleVehicleDrive(mockCar, null, { force: true, silent: true, skipSnapshot: true });
+            expect(GAME_STATE.inVehicle).toBe(mockCar);
+            expect(GAME_STATE.keys.space).toBe(false);
+            expect(GAME_STATE.keys.handbrake).toBe(false);
+
+            // Re-press Space + alt-brake while driving, then exit -> cleared and repeat does not resurrect
+            dispatch('keydown', 'Space');
+            dispatch('keydown', 'ControlLeft');
+            expect(GAME_STATE.keys.space).toBe(true);
+            expect(GAME_STATE.keys.handbrake).toBe(true);
+            toggleVehicleDrive(mockCar, null, { force: true, silent: true, skipSnapshot: true });
+            expect(GAME_STATE.inVehicle).toBeNull();
+            expect(GAME_STATE.keys.space).toBe(false);
+            expect(GAME_STATE.keys.handbrake).toBe(false);
+
+            dispatch('keydown', 'Space', { repeat: true });
+            dispatch('keydown', 'ControlLeft', { repeat: true });
+            dispatch('keydown', 'KeyW');
+            expect(GAME_STATE.keys.space).toBe(false);
+            expect(GAME_STATE.keys.handbrake).toBe(false);
+
+            // Also verify helper directly
+            clearJumpAndBrakeInput();
+            expect(GAME_STATE.keys.space).toBe(false);
+            expect(GAME_STATE.keys.handbrake).toBe(false);
+        } finally {
+            GAME_STATE.isConnected = origConnected;
+            globalThis.document = origDocument;
+            globalThis.window = origWindow;
+            cleanup();
+        }
+    });
+
+    test('remote prediction clamps to player bounds and sendMoveSnapshot detects velocity-only changes', () => {
+        const origWorldMap = World.worldMap;
+        const origSend = MultiplayerClient.safeSend;
+        const origWs = MultiplayerClient.ws;
+        const origConnected = GAME_STATE.isConnected;
+        const origLastSent = MultiplayerClient.lastSentState;
+        const origLastPacketAt = GAME_STATE.lastPacketSentAt;
+        const sent = [];
+        const cleanup = setupPlayerForUpdate({ x: 50, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
+        try {
+            World.worldMap = { bounds: { player: { minX: -72, maxX: 294, minZ: -170, maxZ: 170 } } };
+            const rp = MultiplayerClient.getOrCreateRemotePlayer('pred_tester');
+            try {
+                rp.mode = 'pedestrian';
+                rp.group.visible = true;
+                rp.target = {
+                    x: 294,
+                    y: 0,
+                    z: 170,
+                    vx: MAX_BUNNYHOP_SPEED,
+                    vz: MAX_BUNNYHOP_SPEED,
+                    yaw: 0,
+                    timestamp: performance.now() - 250
+                };
+                rp.renderPosition = { x: 294, y: 0, z: 170 };
+                rp.update(0.05);
+                expect(rp.renderPosition.x).toBeLessThanOrEqual(294);
+                expect(rp.renderPosition.z).toBeLessThanOrEqual(170);
+            } finally {
+                MultiplayerClient.removeRemotePlayer('pred_tester');
+            }
+
+            // Velocity-only change triggers sendMoveSnapshot
+            GAME_STATE.isConnected = true;
+            GAME_STATE.inVehicle = null;
+            GAME_STATE.lastPacketSentAt = performance.now() - 100;
+            MultiplayerClient.ws = { readyState: 1 };
+            MultiplayerClient.safeSend = (payload) => { sent.push(payload); return true; };
+            MultiplayerClient.lastSentState = {
+                type: 'move',
+                mode: 'pedestrian',
+                x: 50,
+                y: 0,
+                z: 0,
+                vx: 10,
+                vz: 0,
+                yaw: 0,
+                anim: 'jump'
+            };
+            Player.isGrounded = false;
+            Player.velocity.set(0, 0, 0);
+            MultiplayerClient.sendMoveSnapshot(false);
+            expect(sent.length).toBe(1);
+        } finally {
+            World.worldMap = origWorldMap;
+            MultiplayerClient.safeSend = origSend;
+            MultiplayerClient.ws = origWs;
+            GAME_STATE.isConnected = origConnected;
+            MultiplayerClient.lastSentState = origLastSent;
+            GAME_STATE.lastPacketSentAt = origLastPacketAt;
             cleanup();
         }
     });
