@@ -797,7 +797,7 @@ describe('GLB 2.0 Exporter & Loader Interoperability', () => {
         }
     });
 
-    test('godzilla.glb is a detailed model and World scripts its emergence from the sea', async () => {
+    test('godzilla.glb is a low-poly model (<=1000 triangles) and World scripts its emergence from the sea', async () => {
         const file = join(MODELS_DIR, 'godzilla.glb');
         expect(existsSync(file)).toBe(true);
         const buf = readFileSync(file);
@@ -805,14 +805,20 @@ describe('GLB 2.0 Exporter & Loader Interoperability', () => {
         expect(model).toBeTruthy();
         let meshCount = 0;
         let vertexCount = 0;
+        let triangleCount = 0;
         model.traverse(obj => {
             if (obj.isMesh) {
                 meshCount++;
-                vertexCount += obj.geometry?.attributes?.position?.count || 0;
+                const geo = obj.geometry;
+                const positionCount = geo?.attributes?.position?.count || 0;
+                vertexCount += positionCount;
+                triangleCount += geo?.index ? geo.index.count / 3 : positionCount / 3;
             }
         });
         expect(meshCount).toBeGreaterThanOrEqual(1);
-        expect(vertexCount).toBeGreaterThan(5000);
+        expect(triangleCount).toBeGreaterThan(500);
+        expect(triangleCount).toBeLessThanOrEqual(1000);
+        expect(vertexCount).toBeLessThanOrEqual(2500);
         expect(model.userData.boundingBox.height).toBeCloseTo(0.106, 2);
 
         const { ModelBuilders } = await import('../js/models.js');
