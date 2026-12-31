@@ -8,7 +8,7 @@ import { World } from './world.js';
 import { completePOI, triggerPlayerSpeech, showToast, closeNpcDialogue, dismissInteractionPrompt, showLocalLabels, hideLocalLabels, LOCAL_LABEL_EXIT_VEHICLE_DURATION_MS, updatePolicePursuitBanner } from './ui.js';
 import { ModelLoader, ModelBuilders } from './models.js';
 import { WALK_SPEED, SPRINT_SPEED, MAX_BUNNYHOP_SPEED, JUMP_SPEED, GRAVITY, AIR_MAX_WISHSPEED, AIR_ACCELERATE, GROUND_FRICTION_FACTOR, computeWishDirection, applyAirAcceleration, applyCasualAirAcceleration, clampHorizontalSpeed } from './bunnyhop.js';
-import { clearJumpAndBrakeInput } from './input.js';
+import { clearJumpAndBrakeInput, sampleDpadWalkTurn, sampleDpadDriveSteer, resetDpadTurnSmoothing } from './input.js';
 import { registerCrashDamage, getDetachedWheels, getVehicleDamageEffects } from './vehicle-damage.js';
 import { prepareVehicleMesh, applyVehicleDamageMesh, restoreVehicleMesh } from './vehicle-damage-mesh.js';
 
@@ -68,6 +68,7 @@ export const Player = {
 
     update(dt, remotePlayersMap) {
         if (GAME_STATE.inVehicle) {
+            resetDpadTurnSmoothing('walk');
             this.isSwimming = false;
             this.swimBlend = 0;
             this.group.rotation.x = 0;
@@ -105,7 +106,11 @@ export const Player = {
         const inputSuspended = isGameplayInputSuspended();
         let moveForward = 0;
         let moveRight = 0;
-        if (!inputSuspended) {
+        let dpadTurnDelta = 0;
+        let isTurningInPlace = false;
+        if (inputSuspended) {
+            resetDpadTurnSmoothing('walk');
+        } else {
             if (GAME_STATE.keys.w) moveForward += 1;
             if (GAME_STATE.keys.s) moveForward -= 1;
             if (GAME_STATE.keys.d) moveRight += 1;
@@ -114,6 +119,24 @@ export const Player = {
             if (Math.abs(GAME_STATE.joystickVector.x) > 0.05 || Math.abs(GAME_STATE.joystickVector.y) > 0.05) {
                 moveRight += GAME_STATE.joystickVector.x;
                 moveForward -= GAME_STATE.joystickVector.y;
+            }
+
+            const dpadWalk = sampleDpadWalkTurn(dt);
+            if (dpadWalk.dir !== 0) {
+                const isManualCameraActive = Boolean(
+                    GAME_STATE.isDraggingCamera ||
+                    (GAME_STATE.lastMouseMoveTime > 0 && (performance.now() - GAME_STATE.lastMouseMoveTime) <= 1000)
+                );
+                if (!isManualCameraActive) {
+                    dpadTurnDelta = dpadWalk.dir * dpadWalk.turnRate * dt;
+                    GAME_STATE.cameraYaw = Math.atan2(
+                        Math.sin(GAME_STATE.cameraYaw + dpadTurnDelta),
+                        Math.cos(GAME_STATE.cameraYaw + dpadTurnDelta)
+                    );
+                    moveRight = 0;
+                } else {
+                    moveRight = -dpadWalk.dir * dpadWalk.strafeScale;
+                }
             }
         }
 
@@ -130,6 +153,17 @@ export const Player = {
         }
 
         const airborne = !this.isGrounded && !currentlyInWater;
+
+        if (!inputSuspended && dpadTurnDelta !== 0 && moveForward >= 0) {
+            this.rotationY += dpadTurnDelta;
+            if (moveForward === 0 && !airborne) {
+                isTurningInPlace = true;
+                this.emoteTimer = 0;
+                let diff = (GAME_STATE.cameraYaw + Math.PI) - this.rotationY;
+                diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+                this.rotationY += diff * Math.min(1, dt * 12);
+            }
+        }
 
         if (inputSuspended) {
             if (GAME_STATE.activePoliceEncounter && GAME_STATE.activePoliceEncounter.stage !== 'resolved') {
@@ -390,6 +424,11 @@ export const Player = {
                 const swing = Math.sin(this.walkCycle) * (isSprinting ? 0.85 : 0.55);
                 baseLegX = swing;
                 baseArmX = -swing * 0.8;
+            } else if (isTurningInPlace) {
+                this.walkCycle += dt * 5.5;
+                const swing = Math.sin(this.walkCycle) * 0.25;
+                baseLegX = swing;
+                baseArmX = -swing * 0.6;
             } else {
                 baseArmX = Math.sin(performance.now() * 0.003) * 0.04;
                 baseLegX = 0;
@@ -1067,6 +1106,7 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
         }
         GAME_STATE.inVehicle = null;
         clearJumpAndBrakeInput();
+        resetDpadTurnSmoothing();
         GAME_STATE.keys.w = GAME_STATE.keys.s = false;
         SoundManager.updateVehicleAudio(null, false, false, false, false);
         if (speedBox) {
@@ -1103,6 +1143,7 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
         }
         GAME_STATE.inVehicle = carObj;
         clearJumpAndBrakeInput();
+        resetDpadTurnSmoothing();
         if (carObj.headBeam) carObj.headBeam.intensity = GAME_STATE.headlightsOn ? 1.8 : 0;
         hideLocalLabels();
         carObj.snapshotBuffer = null;
@@ -1241,11 +1282,18 @@ export function updateWorldVehicles(dt, worldMap = null) {
             if (GAME_STATE.keys.w || GAME_STATE.joystickVector.y < -0.2) throttle += 1;
             if (GAME_STATE.keys.s || GAME_STATE.joystickVector.y > 0.2) throttle -= 1;
 
-            if (GAME_STATE.keys.a || GAME_STATE.joystickVector.x < -0.2) turn += 1;
-            if (GAME_STATE.keys.d || GAME_STATE.joystickVector.x > 0.2) turn -= 1;
+            const dpadSteer = sampleDpadDriveSteer(dt);
+            if (dpadSteer !== 0) {
+                turn = dpadSteer;
+            } else {
+                if (GAME_STATE.keys.a || GAME_STATE.joystickVector.x < -0.2) turn += 1;
+                if (GAME_STATE.keys.d || GAME_STATE.joystickVector.x > 0.2) turn -= 1;
+            }
 
             isBoostActive = Boolean(GAME_STATE.keys.shift || GAME_STATE.joystickSprint);
             isHandbrakeActive = Boolean(GAME_STATE.keys.space || GAME_STATE.keys.handbrake);
+        } else {
+            resetDpadTurnSmoothing('drive');
         }
 
         input = {
@@ -1254,6 +1302,8 @@ export function updateWorldVehicles(dt, worldMap = null) {
             handbrake: isHandbrakeActive,
             boost: isBoostActive
         };
+    } else {
+        resetDpadTurnSmoothing('drive');
     }
 
     const bounds = (worldMap && worldMap.bounds && worldMap.bounds.vehicle) ? worldMap.bounds.vehicle : { minX: -13, maxX: 44, minZ: -150, maxZ: 150 };

@@ -24,6 +24,101 @@ export const inputSources = {
     touchButtons: { shift: false, space: false }
 };
 
+export const TOUCH_DRIVE_STEER_MIN = 0.18;
+export const TOUCH_DRIVE_STEER_MAX = 0.95;
+export const TOUCH_DRIVE_STEER_RAMP_SEC = 0.90;
+
+export const TOUCH_WALK_TURN_MIN_RATE = 0.55; // rad/s (~32 deg/s)
+export const TOUCH_WALK_TURN_MAX_RATE = 1.75; // rad/s (~100 deg/s)
+export const TOUCH_WALK_TURN_RAMP_SEC = 0.75;
+export const TOUCH_WALK_STRAFE_MIN = 0.30;
+export const TOUCH_WALK_STRAFE_MAX = 0.85;
+
+function easeQuadRamp(holdSeconds, minVal, maxVal, rampSec) {
+    const h = (Number.isFinite(holdSeconds) && holdSeconds > 0) ? holdSeconds : 0;
+    if (h >= rampSec) return maxVal;
+    const u = h / rampSec;
+    return minVal + (maxVal - minVal) * (u * u);
+}
+
+export function computeTouchDriveSteer(holdSeconds) {
+    return easeQuadRamp(holdSeconds, TOUCH_DRIVE_STEER_MIN, TOUCH_DRIVE_STEER_MAX, TOUCH_DRIVE_STEER_RAMP_SEC);
+}
+
+export function computeTouchWalkTurnRate(holdSeconds) {
+    return easeQuadRamp(holdSeconds, TOUCH_WALK_TURN_MIN_RATE, TOUCH_WALK_TURN_MAX_RATE, TOUCH_WALK_TURN_RAMP_SEC);
+}
+
+export function computeTouchWalkStrafeScale(holdSeconds) {
+    return easeQuadRamp(holdSeconds, TOUCH_WALK_STRAFE_MIN, TOUCH_WALK_STRAFE_MAX, TOUCH_WALK_TURN_RAMP_SEC);
+}
+
+export function getDpadHorizontalDir() {
+    if (inputSources.keyboard.a || inputSources.keyboard.d) return 0;
+    if (Math.abs(GAME_STATE.joystickVector?.x || 0) > 0.05) return 0;
+    const left = Boolean(inputSources.dpad.a);
+    const right = Boolean(inputSources.dpad.d);
+    if (left === right) return 0;
+    return left ? 1 : -1;
+}
+
+const dpadTurnRamp = {
+    walkDir: 0,
+    walkHoldSec: 0,
+    driveDir: 0,
+    driveHoldSec: 0
+};
+
+export function resetDpadTurnSmoothing(mode = 'all') {
+    if (mode === 'all' || mode === 'walk') {
+        dpadTurnRamp.walkDir = 0;
+        dpadTurnRamp.walkHoldSec = 0;
+    }
+    if (mode === 'all' || mode === 'drive') {
+        dpadTurnRamp.driveDir = 0;
+        dpadTurnRamp.driveHoldSec = 0;
+    }
+}
+
+export function sampleDpadDriveSteer(dt) {
+    const dir = getDpadHorizontalDir();
+    if (dir === 0) {
+        resetDpadTurnSmoothing('drive');
+        return 0;
+    }
+    if (dir !== dpadTurnRamp.driveDir) {
+        dpadTurnRamp.driveDir = dir;
+        dpadTurnRamp.driveHoldSec = 0;
+    }
+    const steer = dir * computeTouchDriveSteer(dpadTurnRamp.driveHoldSec);
+    if (Number.isFinite(dt) && dt > 0) {
+        dpadTurnRamp.driveHoldSec += dt;
+    }
+    return steer;
+}
+
+export function sampleDpadWalkTurn(dt) {
+    const dir = getDpadHorizontalDir();
+    if (dir === 0) {
+        resetDpadTurnSmoothing('walk');
+        return { dir: 0, turnRate: 0, strafeScale: 0 };
+    }
+    if (dir !== dpadTurnRamp.walkDir) {
+        dpadTurnRamp.walkDir = dir;
+        dpadTurnRamp.walkHoldSec = 0;
+    }
+    const holdSec = dpadTurnRamp.walkHoldSec;
+    const result = {
+        dir,
+        turnRate: computeTouchWalkTurnRate(holdSec),
+        strafeScale: computeTouchWalkStrafeScale(holdSec)
+    };
+    if (Number.isFinite(dt) && dt > 0) {
+        dpadTurnRamp.walkHoldSec += dt;
+    }
+    return result;
+}
+
 let isTurboToggled = false;
 
 export function setTurboToggle(active) {
@@ -92,6 +187,7 @@ export function clearMovementInput() {
     inputSources.dpad.a = false;
     inputSources.dpad.s = false;
     inputSources.dpad.d = false;
+    resetDpadTurnSmoothing();
     inputSources.pedals.gas = false;
     inputSources.pedals.brake = false;
     inputSources.touchButtons.shift = false;
@@ -465,6 +561,7 @@ export function bindInputControls(worldMap = {}) {
                 inputSources.dpad.s = false;
                 inputSources.dpad.a = false;
                 inputSources.dpad.d = false;
+                resetDpadTurnSmoothing();
                 syncGameStateKeys();
                 btnUp?.classList.remove('touch-active');
                 btnDown?.classList.remove('touch-active');
@@ -487,6 +584,9 @@ export function bindInputControls(worldMap = {}) {
             inputSources.dpad.s = isDown;
             inputSources.dpad.a = isLeft;
             inputSources.dpad.d = isRight;
+            if (isLeft === isRight) {
+                resetDpadTurnSmoothing();
+            }
             syncGameStateKeys();
 
             btnUp?.classList.toggle('touch-active', isUp);
@@ -502,6 +602,7 @@ export function bindInputControls(worldMap = {}) {
             inputSources.dpad.s = false;
             inputSources.dpad.a = false;
             inputSources.dpad.d = false;
+            resetDpadTurnSmoothing();
             btnUp?.classList.remove('touch-active');
             btnDown?.classList.remove('touch-active');
             btnLeft?.classList.remove('touch-active');
@@ -509,12 +610,13 @@ export function bindInputControls(worldMap = {}) {
         };
 
         // Normalize both axes so the wide steering buttons still give eight equal sectors.
+        // Points outside the pad project radially from the center onto the pad edge, which
+        // scales (x, y) by a positive factor and preserves the active direction sector.
         const padDirections = ({ clientX, clientY }) => {
             const rect = arrowsZone.getBoundingClientRect();
             const dirs = [];
             if (!rect.width || !rect.height ||
-                clientX < rect.left - 20 || clientX > rect.right + 20 ||
-                clientY < rect.top - 20 || clientY > rect.bottom + 20) return dirs;
+                !Number.isFinite(clientX) || !Number.isFinite(clientY)) return dirs;
 
             const x = (clientX - rect.left) / rect.width - 0.5;
             const y = (clientY - rect.top) / rect.height - 0.5;
@@ -597,6 +699,7 @@ export function bindInputControls(worldMap = {}) {
                 inputSources.pedals.gas = false;
                 inputSources.pedals.brake = false;
                 inputSources.touchButtons.space = false;
+                resetDpadTurnSmoothing();
                 syncGameStateKeys();
                 btnUp?.classList.remove('touch-active');
                 btnDown?.classList.remove('touch-active');
