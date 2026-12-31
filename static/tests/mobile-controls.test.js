@@ -362,6 +362,82 @@ describe('Mobile Controls - Directional Arrow Buttons (D-Pad)', () => {
         expect(GAME_STATE.keys.a).toBe(false);
         expect(leftBtn.classList.contains('touch-active')).toBe(false);
     });
+
+    test('sliding outside the d-pad projects radially onto the edge and keeps movement active', () => {
+        const zone = mockElements['touch-arrows-zone'];
+        const rect = zone.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const active = () => [...'wasd'].filter(key => GAME_STATE.keys[key]).join('');
+        const activeClasses = () => [
+            mockElements['btn-arrow-up'].classList.contains('touch-active'),
+            mockElements['btn-arrow-left'].classList.contains('touch-active'),
+            mockElements['btn-arrow-down'].classList.contains('touch-active'),
+            mockElements['btn-arrow-right'].classList.contains('touch-active')
+        ];
+        const edgePoint = (x, y) => {
+            const nx = (x - cx) / rect.width;
+            const ny = (y - cy) / rect.height;
+            const scale = 0.5 / Math.max(Math.abs(nx), Math.abs(ny));
+            return { x: cx + (x - cx) * scale, y: cy + (y - cy) * scale };
+        };
+        const finger = (event, clientX, clientY) => zone.dispatchEvent(event, {
+            changedTouches: [{ identifier: 21, clientX, clientY }]
+        });
+
+        const cases = [
+            { x: cx, y: rect.top - 150, expected: 'w' },
+            { x: cx, y: rect.bottom + 150, expected: 's' },
+            { x: rect.left - 160, y: cy, expected: 'a' },
+            { x: rect.right + 200, y: cy, expected: 'd' },
+            { x: cx + rect.width * 2, y: cy - rect.height * 2, expected: 'wd' },
+            { x: cx - rect.width * 2, y: cy + rect.height * 2, expected: 'as' },
+            { x: cx + rect.width * 1.5, y: cy - rect.height * 0.2, expected: 'd' }
+        ];
+
+        finger('touchstart', cx, rect.top + 20);
+        for (const { x, y, expected } of cases) {
+            const edge = edgePoint(x, y);
+            finger('touchmove', edge.x, edge.y);
+            const edgeActive = active();
+            const edgeClasses = activeClasses();
+
+            finger('touchmove', x, y);
+            expect(active()).toBe(expected);
+            expect(active()).toBe(edgeActive);
+            expect(activeClasses()).toEqual(edgeClasses);
+        }
+
+        // Slide back to center deadzone -> neutral
+        finger('touchmove', cx, cy);
+        expect(active()).toBe('');
+        expect(activeClasses()).toEqual([false, false, false, false]);
+
+        // Sweep outside again, then release outside -> clears everything
+        finger('touchmove', rect.right + 180, rect.top - 180);
+        expect(active()).toBe('wd');
+        finger('touchend', rect.right + 180, rect.top - 180);
+        expect(active()).toBe('');
+        expect(activeClasses()).toEqual([false, false, false, false]);
+    });
+
+    test('mouse drag outside the d-pad keeps direction active until mouseup', () => {
+        const upBtn = mockElements['btn-arrow-up'];
+        const rightBtn = mockElements['btn-arrow-right'];
+        const active = () => [...'wasd'].filter(key => GAME_STATE.keys[key]).join('');
+
+        upBtn.dispatchEvent('mousedown', { button: 0, clientX: 100, clientY: 220 });
+        expect(active()).toBe('w');
+
+        globalThis.window.dispatchEvent('mousemove', { buttons: 1, clientX: 420, clientY: 250 });
+        expect(active()).toBe('d');
+        expect(upBtn.classList.contains('touch-active')).toBe(false);
+        expect(rightBtn.classList.contains('touch-active')).toBe(true);
+
+        globalThis.window.dispatchEvent('mouseup', { button: 0, clientX: 420, clientY: 250 });
+        expect(active()).toBe('');
+        expect(rightBtn.classList.contains('touch-active')).toBe(false);
+    });
 });
 
 describe('Mobile Controls - Turbo / Nitro Toggle', () => {
@@ -507,6 +583,44 @@ describe('Mobile Controls - Car Pedals & Multi-Touch', () => {
         expect(GAME_STATE.keys.d).toBe(false);
 
         // 5. Release gas pedal
+        gasBtn.dispatchEvent('touchend');
+        expect(GAME_STATE.keys.w).toBe(false);
+    });
+
+    test('holding gas while sliding steering finger far outside the d-pad keeps gas and steering active', () => {
+        const gasBtn = mockElements['btn-car-gas'];
+        const zone = mockElements['touch-arrows-zone'];
+        const rect = zone.getBoundingClientRect();
+
+        gasBtn.dispatchEvent('touchstart');
+        zone.dispatchEvent('touchstart', {
+            changedTouches: [{ identifier: 11, clientX: 35, clientY: 250 }]
+        });
+        expect(GAME_STATE.keys.w).toBe(true);
+        expect(GAME_STATE.keys.a).toBe(true);
+        expect(GAME_STATE.keys.d).toBe(false);
+
+        zone.dispatchEvent('touchmove', {
+            changedTouches: [{ identifier: 11, clientX: rect.left - 180, clientY: 250 }]
+        });
+        expect(GAME_STATE.keys.w).toBe(true);
+        expect(GAME_STATE.keys.a).toBe(true);
+        expect(GAME_STATE.keys.d).toBe(false);
+
+        zone.dispatchEvent('touchmove', {
+            changedTouches: [{ identifier: 11, clientX: rect.right + 180, clientY: 250 }]
+        });
+        expect(GAME_STATE.keys.w).toBe(true);
+        expect(GAME_STATE.keys.a).toBe(false);
+        expect(GAME_STATE.keys.d).toBe(true);
+
+        zone.dispatchEvent('touchend', {
+            changedTouches: [{ identifier: 11, clientX: rect.right + 180, clientY: 250 }]
+        });
+        expect(GAME_STATE.keys.w).toBe(true);
+        expect(GAME_STATE.keys.a).toBe(false);
+        expect(GAME_STATE.keys.d).toBe(false);
+
         gasBtn.dispatchEvent('touchend');
         expect(GAME_STATE.keys.w).toBe(false);
     });

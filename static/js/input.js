@@ -509,12 +509,13 @@ export function bindInputControls(worldMap = {}) {
         };
 
         // Normalize both axes so the wide steering buttons still give eight equal sectors.
+        // Points outside the pad project radially from the center onto the pad edge, which
+        // scales (x, y) by a positive factor and preserves the active direction sector.
         const padDirections = ({ clientX, clientY }) => {
             const rect = arrowsZone.getBoundingClientRect();
             const dirs = [];
             if (!rect.width || !rect.height ||
-                clientX < rect.left - 20 || clientX > rect.right + 20 ||
-                clientY < rect.top - 20 || clientY > rect.bottom + 20) return dirs;
+                !Number.isFinite(clientX) || !Number.isFinite(clientY)) return dirs;
 
             const x = (clientX - rect.left) / rect.width - 0.5;
             const y = (clientY - rect.top) / rect.height - 0.5;
