@@ -384,7 +384,28 @@ Broadcast when a cannon shot is confirmed, or at daily noon:
 
 ---
 
-### 3.10. Police Simulation, Encounters, Chases & Economy
+### 3.10. New Year Rollover (`new_year`, Server -> Clients)
+
+On New Year's Eve the server sweeps the world every hour: at each UTC hour exactly one integer time zone crosses local midnight into January 1, from UTC+14 down to UTC-12 (27 events over 27 hours). The server broadcasts one message per zone with a 60-second grace window so delayed timer wakeups still deliver the event, and deduplicates by `(year, offset_hours)`.
+```json
+{
+  "type": "new_year",
+  "offset_hours": 10,
+  "year": 2027
+}
+```
+| Field | Type | Description |
+|-------|------|-------------|
+| `type` | `string` | `"new_year"` |
+| `offset_hours` | `int` | UTC offset of the zone whose local January 1 00:00 has just occurred, from `14` to `-12` on January 1 |
+| `year` | `int` | Civil year that has just begun in that zone |
+
+- Clients render the zone's Russian region / world destination label as a toast and chat notice, launch particle fireworks over the Amur Bay, play a synthesized firework sound, and shake the camera slightly.
+- Each UTC offset maps to one deterministic label; clients that are not connected to the server (single-player or local bridge mode) run the same schedule locally with the same 60-second grace window and page-open eligibility as the noon cannon fallback.
+
+---
+
+### 3.11. Police Simulation, Encounters, Chases & Economy
 
 The server runs a fixed-timestep (`20 Hz`, `dt = 0.05s`) authoritative police simulation governing foot policemen (`cop_0..cop_3` plus temporary DPS officers `dps_police_car_*`), police patrol cars (`police_car_0`, `police_car_1`), speeding chases (`> 40 km/h` = `40 / 3.6` m/s), bump-triggered collision chases (`reason: "collision"`), 1-minute foot pursuits after fleeing a chased vehicle, animated traffic fine-stops with temporary 5-minute (`300s`) vehicle bans, 3-circle heavy vehicle collisions (`4200 kg` police car mass), non-dismissible Russian-language encounters, and persistent per-session player wallets (`accounts`, default `125400`, negative `int64` balances allowed).
 
@@ -586,7 +607,7 @@ Broadcast when a 3-circle heavy rigid-body collision (`4200 kg` police car vs `1
 ```
 
 #### Server-Reserved Message Types
-Clients are strictly prohibited from sending server-originated message types. Sending any of `join`, `leave`, `cannon_shot`, `balance_update`, `police_state`, `police_encounter_start`, `police_encounter_result`, `police_fine_stop`, `police_chase`, or `vehicle_impulse` from a client returns `type: "error"` containing `"server reserved"` without mutating world state.
+Clients are strictly prohibited from sending server-originated message types. Sending any of `join`, `leave`, `cannon_shot`, `new_year`, `balance_update`, `police_state`, `police_encounter_start`, `police_encounter_result`, `police_fine_stop`, `police_chase`, or `vehicle_impulse` from a client returns `type: "error"` containing `"server reserved"` without mutating world state.
 
 #### Non-Driveable Police Vehicles
 Police car IDs (`police_car_*`) are excluded from `world_map.json` `vehicles[]` and `Hub.allowedCars`. Any client `move` (`mode: "driving"`) targeting `police_car*` is rejected with `type: "error"` (`op: "move"`, `"cannot drive police vehicle"`).

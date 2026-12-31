@@ -31,6 +31,8 @@ import { ModelLoader, ModelBuilders } from './models.js';
 import { triggerCameraShake } from './camera-effects.js';
 import { consumeAbility } from './quests.js';
 import { getVladivostokDateParts } from './noon-cannon.js';
+import { createNewYearEvent } from './new-year.js';
+import { launchFireworks } from './fireworks.js';
 import { PhysicsEngine, SEA_SURFACE_Y, getWaterDepthAt, applyVehicleImpulse, getMinVehicleCircleGap } from './physics.js';
 
 export function hashUsernameColor(username) {
@@ -67,6 +69,7 @@ export const MultiplayerClient = {
     isReconnecting: false,
     hasEnteredWorld: false,
     handledNoonDates: new Set(),
+    handledNewYearEvents: new Set(),
     lastPoliceStateSequence: 0,
     lastVehicleImpulseSequence: 0,
 
@@ -1062,6 +1065,10 @@ export const MultiplayerClient = {
                 }
                 break;
             }
+            case 'new_year': {
+                this.celebrateNewYear(msg);
+                break;
+            }
             case 'error': {
                 const errText = String(msg.message || 'Ошибка протокола');
                 const op = String(msg.op || '');
@@ -1654,6 +1661,24 @@ export const MultiplayerClient = {
             }
             bar.appendChild(chip);
         });
+    },
+
+    celebrateNewYear(msg) {
+        const event = createNewYearEvent(Number(msg?.offset_hours), Number(msg?.year));
+        if (!event) return false;
+        this.handledNewYearEvents.add(event.key);
+
+        const pos = Player && Player.position ? Player.position : null;
+        if (World && World.scene) {
+            launchFireworks(World.scene, { x: pos?.x ?? 0, z: pos?.z ?? 0 });
+        }
+        if (typeof SoundManager.playFireworks === 'function') {
+            SoundManager.playFireworks();
+        }
+        triggerCameraShake(0.9);
+        showToast(event.label, 'amber', 7000);
+        this.appendChatSystemMessage(event.label);
+        return true;
     },
 
     appendChatMessage(sender, text) {
