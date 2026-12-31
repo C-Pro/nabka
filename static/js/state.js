@@ -117,7 +117,7 @@ export function createGameState(overrides = {}) {
         cameraPitch: DEFAULT_WALK_PITCH,
         cameraDistance: 9.2,
         lastMouseMoveTime: 0,
-        keys: { w: false, a: false, s: false, d: false, shift: false, space: false },
+        keys: { w: false, a: false, s: false, d: false, shift: false, space: false, handbrake: false },
         joystickVector: { x: 0, y: 0 },
         joystickSprint: false,
         chatCollapsed: isNarrowViewport,

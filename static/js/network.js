@@ -33,7 +33,7 @@ import { consumeAbility } from './quests.js';
 import { getVladivostokDateParts } from './noon-cannon.js';
 import { createNewYearEvent } from './new-year.js';
 import { launchFireworks } from './fireworks.js';
-import { PhysicsEngine, SEA_SURFACE_Y, getWaterDepthAt, applyVehicleImpulse, getMinVehicleCircleGap } from './physics.js';
+import { PhysicsEngine, SEA_SURFACE_Y, MIN_SWIM_X, getWaterDepthAt, applyVehicleImpulse, getMinVehicleCircleGap } from './physics.js';
 
 export function hashUsernameColor(username) {
     const palette = ['#38bdf8', '#fbbf24', '#34d399', '#f472b6', '#a78bfa', '#fb7185', '#2dd4bf'];
@@ -1152,7 +1152,7 @@ export const MultiplayerClient = {
                 if (!seqRes.active) break;
 
                 if (GAME_STATE.keys) {
-                    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = false;
+                    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = GAME_STATE.keys.handbrake = false;
                 }
                 if (GAME_STATE.joystickVector) {
                     GAME_STATE.joystickVector.x = 0;
@@ -1488,8 +1488,10 @@ export const MultiplayerClient = {
                 }
 
                 const ageSec = Math.min(0.25, (performance.now() - this.target.timestamp) / 1000);
-                const predX = this.target.x + this.target.vx * ageSec;
-                const predZ = this.target.z + this.target.vz * ageSec;
+                const pBounds = World.worldMap?.bounds?.player || { minX: MIN_SWIM_X, maxX: 294, minZ: -170, maxZ: 170 };
+                const minXBound = pBounds.minX ?? MIN_SWIM_X;
+                const predX = Math.max(minXBound, Math.min(pBounds.maxX, this.target.x + this.target.vx * ageSec));
+                const predZ = Math.max(pBounds.minZ, Math.min(pBounds.maxZ, this.target.z + this.target.vz * ageSec));
 
                 this.renderPosition.x += (predX - this.renderPosition.x) * Math.min(1, dt * 14);
                 this.renderPosition.y += (this.target.y - this.renderPosition.y) * Math.min(1, dt * 14);
@@ -1837,7 +1839,7 @@ export const MultiplayerClient = {
         if (GAME_STATE.inVehicle) {
             const car = GAME_STATE.inVehicle;
             const isBoostActive = Boolean(GAME_STATE.keys.shift || GAME_STATE.joystickSprint);
-            const isDrifting = (car.isDrifting !== undefined) ? Boolean(car.isDrifting) : (Math.abs(car.speed) > 7.5 && (GAME_STATE.keys.space || isBoostActive));
+            const isDrifting = (car.isDrifting !== undefined) ? Boolean(car.isDrifting) : (Math.abs(car.speed) > 7.5 && (GAME_STATE.keys.space || GAME_STATE.keys.handbrake || isBoostActive));
 
             const state = {
                 type: 'move',
@@ -1898,6 +1900,8 @@ export const MultiplayerClient = {
                 Math.abs(this.lastSentState.x - state.x) > 0.02 ||
                 Math.abs(this.lastSentState.y - state.y) > 0.02 ||
                 Math.abs(this.lastSentState.z - state.z) > 0.02 ||
+                Math.abs((this.lastSentState.vx || 0) - state.vx) > 0.05 ||
+                Math.abs((this.lastSentState.vz || 0) - state.vz) > 0.05 ||
                 Math.abs(this.lastSentState.yaw - state.yaw) > 0.02;
 
             if (changed) {

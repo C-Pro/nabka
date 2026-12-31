@@ -21,6 +21,13 @@ const (
 	AnimEmote = "emote"
 )
 
+// Pedestrian speed constants matching static/js/bunnyhop.js.
+const (
+	PedestrianWalkSpeed   = 8.2
+	PedestrianSprintSpeed = 14.5
+	MaxPedestrianSpeed    = PedestrianSprintSpeed * 1.5 // 21.75 m/s
+)
+
 // Standard message types
 const (
 	TypeRegister              = "register"
@@ -537,6 +544,11 @@ func ParsePedestrianMove(data []byte, verifiedUsername string) (*OutboundPedestr
 			return nil, errors.New("vz must be finite")
 		}
 		vz = *in.VZ
+	}
+	if speed := math.Hypot(vx, vz); speed > MaxPedestrianSpeed {
+		scale := MaxPedestrianSpeed / speed
+		vx *= scale
+		vz *= scale
 	}
 
 	anim := strings.TrimSpace(*in.Anim)

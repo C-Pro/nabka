@@ -73,15 +73,46 @@
             transform: scale(0.93);
             filter: brightness(1.2);
         }
-        .mobile-bottom-bar-left,
-        .mobile-bottom-bar-right {
+        .direction-bar, .action-bar {
+            --edge: 0.5rem;
             bottom: calc(0.625rem + env(safe-area-inset-bottom, 0px));
         }
+        .direction-bar {
+            right: max(var(--edge), env(safe-area-inset-right, 0px));
+        }
+        .action-bar {
+            left: max(var(--edge), env(safe-area-inset-left, 0px));
+            align-items: flex-start;
+        }
         @media (min-width: 640px) {
-            .mobile-bottom-bar-left,
-            .mobile-bottom-bar-right {
-                bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+            .direction-bar, .action-bar {
+                --edge: 0.75rem;
+                bottom: calc(var(--edge) + env(safe-area-inset-bottom, 0px));
             }
+        }
+        @media (min-width: 1024px) {
+            .direction-bar {
+                left: var(--edge);
+                right: auto;
+            }
+            .action-bar {
+                left: auto;
+                right: var(--edge);
+                align-items: flex-end;
+            }
+        }
+        @media (min-width: 640px) and (max-width: 679px) {
+            .direction-bar .radar-frame { width: 7.5rem; height: 7.5rem; }
+        }
+        @media (max-width: 379px) {
+            #touch-arrows-zone .dpad-btn-steer { width: 2.75rem; }
+            .action-bar .btn-game { padding-inline: 0.5rem; }
+            .action-bar #mobile-car-pedals { gap: 0.375rem; }
+        }
+        @media (max-width: 339px) {
+            #touch-arrows-zone { padding-inline: 0; gap: 0.125rem; }
+            .action-bar .btn-game { padding-inline: 0.375rem; }
+            .action-bar #mobile-car-pedals { gap: 0.25rem; }
         }
         #interaction-prompt {
             bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));

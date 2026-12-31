@@ -18,11 +18,106 @@ export function triggerCurrentInteraction() {
 }
 
 export const inputSources = {
-    keyboard: { w: false, a: false, s: false, d: false, shift: false, space: false },
+    keyboard: { w: false, a: false, s: false, d: false, shift: false, space: false, handbrake: false },
     dpad: { w: false, a: false, s: false, d: false },
     pedals: { gas: false, brake: false },
     touchButtons: { shift: false, space: false }
 };
+
+export const TOUCH_DRIVE_STEER_MIN = 0.18;
+export const TOUCH_DRIVE_STEER_MAX = 0.95;
+export const TOUCH_DRIVE_STEER_RAMP_SEC = 0.90;
+
+export const TOUCH_WALK_TURN_MIN_RATE = 0.55; // rad/s (~32 deg/s)
+export const TOUCH_WALK_TURN_MAX_RATE = 1.75; // rad/s (~100 deg/s)
+export const TOUCH_WALK_TURN_RAMP_SEC = 0.75;
+export const TOUCH_WALK_STRAFE_MIN = 0.30;
+export const TOUCH_WALK_STRAFE_MAX = 0.85;
+
+function easeQuadRamp(holdSeconds, minVal, maxVal, rampSec) {
+    const h = (Number.isFinite(holdSeconds) && holdSeconds > 0) ? holdSeconds : 0;
+    if (h >= rampSec) return maxVal;
+    const u = h / rampSec;
+    return minVal + (maxVal - minVal) * (u * u);
+}
+
+export function computeTouchDriveSteer(holdSeconds) {
+    return easeQuadRamp(holdSeconds, TOUCH_DRIVE_STEER_MIN, TOUCH_DRIVE_STEER_MAX, TOUCH_DRIVE_STEER_RAMP_SEC);
+}
+
+export function computeTouchWalkTurnRate(holdSeconds) {
+    return easeQuadRamp(holdSeconds, TOUCH_WALK_TURN_MIN_RATE, TOUCH_WALK_TURN_MAX_RATE, TOUCH_WALK_TURN_RAMP_SEC);
+}
+
+export function computeTouchWalkStrafeScale(holdSeconds) {
+    return easeQuadRamp(holdSeconds, TOUCH_WALK_STRAFE_MIN, TOUCH_WALK_STRAFE_MAX, TOUCH_WALK_TURN_RAMP_SEC);
+}
+
+export function getDpadHorizontalDir() {
+    if (inputSources.keyboard.a || inputSources.keyboard.d) return 0;
+    if (Math.abs(GAME_STATE.joystickVector?.x || 0) > 0.05) return 0;
+    const left = Boolean(inputSources.dpad.a);
+    const right = Boolean(inputSources.dpad.d);
+    if (left === right) return 0;
+    return left ? 1 : -1;
+}
+
+const dpadTurnRamp = {
+    walkDir: 0,
+    walkHoldSec: 0,
+    driveDir: 0,
+    driveHoldSec: 0
+};
+
+export function resetDpadTurnSmoothing(mode = 'all') {
+    if (mode === 'all' || mode === 'walk') {
+        dpadTurnRamp.walkDir = 0;
+        dpadTurnRamp.walkHoldSec = 0;
+    }
+    if (mode === 'all' || mode === 'drive') {
+        dpadTurnRamp.driveDir = 0;
+        dpadTurnRamp.driveHoldSec = 0;
+    }
+}
+
+export function sampleDpadDriveSteer(dt) {
+    const dir = getDpadHorizontalDir();
+    if (dir === 0) {
+        resetDpadTurnSmoothing('drive');
+        return 0;
+    }
+    if (dir !== dpadTurnRamp.driveDir) {
+        dpadTurnRamp.driveDir = dir;
+        dpadTurnRamp.driveHoldSec = 0;
+    }
+    const steer = dir * computeTouchDriveSteer(dpadTurnRamp.driveHoldSec);
+    if (Number.isFinite(dt) && dt > 0) {
+        dpadTurnRamp.driveHoldSec += dt;
+    }
+    return steer;
+}
+
+export function sampleDpadWalkTurn(dt) {
+    const dir = getDpadHorizontalDir();
+    if (dir === 0) {
+        resetDpadTurnSmoothing('walk');
+        return { dir: 0, turnRate: 0, strafeScale: 0 };
+    }
+    if (dir !== dpadTurnRamp.walkDir) {
+        dpadTurnRamp.walkDir = dir;
+        dpadTurnRamp.walkHoldSec = 0;
+    }
+    const holdSec = dpadTurnRamp.walkHoldSec;
+    const result = {
+        dir,
+        turnRate: computeTouchWalkTurnRate(holdSec),
+        strafeScale: computeTouchWalkStrafeScale(holdSec)
+    };
+    if (Number.isFinite(dt) && dt > 0) {
+        dpadTurnRamp.walkHoldSec += dt;
+    }
+    return result;
+}
 
 let isTurboToggled = false;
 
@@ -54,18 +149,30 @@ export function syncGameStateKeys() {
     GAME_STATE.keys.d = Boolean(inputSources.keyboard.d || inputSources.dpad.d);
     GAME_STATE.keys.shift = Boolean(inputSources.keyboard.shift || inputSources.touchButtons.shift);
     GAME_STATE.keys.space = Boolean(inputSources.keyboard.space || inputSources.touchButtons.space);
+    GAME_STATE.keys.handbrake = Boolean(inputSources.keyboard.handbrake);
 }
 
 let dpadResetFn = null;
 let cameraTouchId = null;
 
 let activeBrakeKeys = new Set();
-const HANDBRAKE_CODES = ['Space', 'ControlRight', 'ControlLeft', 'Numpad0', 'KeyB'];
+const ALT_HANDBRAKE_CODES = ['ControlRight', 'ControlLeft', 'Numpad0', 'KeyB'];
 const PREVENTED_GAMEPLAY_CODES = [
     'KeyW', 'KeyA', 'KeyS', 'KeyD',
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
     'Space', 'ControlRight', 'Numpad0', 'KeyB'
 ];
+
+export function clearJumpAndBrakeInput() {
+    activeBrakeKeys.clear();
+    inputSources.keyboard.space = false;
+    inputSources.keyboard.handbrake = false;
+    inputSources.touchButtons.space = false;
+    syncGameStateKeys();
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+        document.getElementById('btn-action-jump')?.classList?.remove('touch-active');
+    }
+}
 
 export function clearMovementInput() {
     activeBrakeKeys.clear();
@@ -75,10 +182,12 @@ export function clearMovementInput() {
     inputSources.keyboard.d = false;
     inputSources.keyboard.shift = false;
     inputSources.keyboard.space = false;
+    inputSources.keyboard.handbrake = false;
     inputSources.dpad.w = false;
     inputSources.dpad.a = false;
     inputSources.dpad.s = false;
     inputSources.dpad.d = false;
+    resetDpadTurnSmoothing();
     inputSources.pedals.gas = false;
     inputSources.pedals.brake = false;
     inputSources.touchButtons.shift = false;
@@ -90,6 +199,7 @@ export function clearMovementInput() {
     GAME_STATE.keys.d = false;
     GAME_STATE.keys.shift = false;
     GAME_STATE.keys.space = false;
+    GAME_STATE.keys.handbrake = false;
     GAME_STATE.joystickVector.x = 0;
     GAME_STATE.joystickVector.y = 0;
     GAME_STATE.joystickSprint = false;
@@ -275,11 +385,18 @@ export function bindInputControls(worldMap = {}) {
         if (code === 'KeyA' || code === 'ArrowLeft') inputSources.keyboard.a = true;
         if (code === 'KeyD' || code === 'ArrowRight') inputSources.keyboard.d = true;
         if (code === 'ShiftLeft' || code === 'ShiftRight') inputSources.keyboard.shift = true;
-        if (HANDBRAKE_CODES.includes(code)) {
-            activeBrakeKeys.add(code);
-            inputSources.keyboard.space = true;
-            syncGameStateKeys();
-            Player.jump(MultiplayerClient);
+        if (code === 'Space') {
+            if (!e.repeat) {
+                inputSources.keyboard.space = true;
+                syncGameStateKeys();
+                Player.jump(MultiplayerClient);
+            }
+        } else if (ALT_HANDBRAKE_CODES.includes(code)) {
+            if (!e.repeat) {
+                activeBrakeKeys.add(code);
+                inputSources.keyboard.handbrake = true;
+                syncGameStateKeys();
+            }
         } else {
             syncGameStateKeys();
         }
@@ -306,9 +423,12 @@ export function bindInputControls(worldMap = {}) {
         if (code === 'KeyA' || code === 'ArrowLeft') inputSources.keyboard.a = false;
         if (code === 'KeyD' || code === 'ArrowRight') inputSources.keyboard.d = false;
         if (code === 'ShiftLeft' || code === 'ShiftRight') inputSources.keyboard.shift = false;
-        if (HANDBRAKE_CODES.includes(code)) {
+        if (code === 'Space') {
+            inputSources.keyboard.space = false;
+            syncGameStateKeys();
+        } else if (ALT_HANDBRAKE_CODES.includes(code)) {
             activeBrakeKeys.delete(code);
-            inputSources.keyboard.space = activeBrakeKeys.size > 0;
+            inputSources.keyboard.handbrake = activeBrakeKeys.size > 0;
             syncGameStateKeys();
         } else {
             syncGameStateKeys();
@@ -431,16 +551,17 @@ export function bindInputControls(worldMap = {}) {
 
     if (arrowsZone) {
         const touchMap = new Map();
-        const mouseActive = new Set();
+        let mousePress = null;
 
         const updateDpadState = () => {
             if (isGameplayInputSuspended()) {
                 touchMap.clear();
-                mouseActive.clear();
+                mousePress = null;
                 inputSources.dpad.w = false;
                 inputSources.dpad.s = false;
                 inputSources.dpad.a = false;
                 inputSources.dpad.d = false;
+                resetDpadTurnSmoothing();
                 syncGameStateKeys();
                 btnUp?.classList.remove('touch-active');
                 btnDown?.classList.remove('touch-active');
@@ -449,8 +570,8 @@ export function bindInputControls(worldMap = {}) {
                 return;
             }
 
-            const activeDirs = new Set(mouseActive);
-            for (const dirs of touchMap.values()) {
+            const activeDirs = new Set(mousePress?.dirs);
+            for (const { dirs } of touchMap.values()) {
                 for (const d of dirs) activeDirs.add(d);
             }
 
@@ -463,6 +584,9 @@ export function bindInputControls(worldMap = {}) {
             inputSources.dpad.s = isDown;
             inputSources.dpad.a = isLeft;
             inputSources.dpad.d = isRight;
+            if (isLeft === isRight) {
+                resetDpadTurnSmoothing();
+            }
             syncGameStateKeys();
 
             btnUp?.classList.toggle('touch-active', isUp);
@@ -473,55 +597,55 @@ export function bindInputControls(worldMap = {}) {
 
         dpadResetFn = () => {
             touchMap.clear();
-            mouseActive.clear();
+            mousePress = null;
             inputSources.dpad.w = false;
             inputSources.dpad.s = false;
             inputSources.dpad.a = false;
             inputSources.dpad.d = false;
+            resetDpadTurnSmoothing();
             btnUp?.classList.remove('touch-active');
             btnDown?.classList.remove('touch-active');
             btnLeft?.classList.remove('touch-active');
             btnRight?.classList.remove('touch-active');
         };
 
-        const getDirectionsForTouch = (touch) => {
-            const dirs = new Set();
-            if (!arrowsZone) return dirs;
+        // Normalize both axes so the wide steering buttons still give eight equal sectors.
+        // Points outside the pad project radially from the center onto the pad edge, which
+        // scales (x, y) by a positive factor and preserves the active direction sector.
+        const padDirections = ({ clientX, clientY }) => {
             const rect = arrowsZone.getBoundingClientRect();
-            if (touch.clientX < rect.left - 20 || touch.clientX > rect.right + 20 ||
-                touch.clientY < rect.top - 20 || touch.clientY > rect.bottom + 20) {
-                return dirs;
-            }
+            const dirs = [];
+            if (!rect.width || !rect.height ||
+                !Number.isFinite(clientX) || !Number.isFinite(clientY)) return dirs;
 
-            const inBox = (el, x, y, margin = 8) => {
-                if (!el || typeof el.getBoundingClientRect !== 'function') return false;
-                const r = el.getBoundingClientRect();
-                return x >= r.left - margin && x <= r.right + margin &&
-                       y >= r.top - margin && y <= r.bottom + margin;
-            };
-
-            if (inBox(btnLeft, touch.clientX, touch.clientY)) dirs.add('left');
-            if (inBox(btnRight, touch.clientX, touch.clientY)) dirs.add('right');
-            if (inBox(btnUp, touch.clientX, touch.clientY)) dirs.add('up');
-            if (inBox(btnDown, touch.clientX, touch.clientY)) dirs.add('down');
-
-            if (dirs.size === 0 && rect.width > 0 && rect.height > 0) {
-                const cx = rect.left + rect.width / 2;
-                const cy = rect.top + rect.height / 2;
-                const dx = touch.clientX - cx;
-                const dy = touch.clientY - cy;
-
-                if (dx < -rect.width * 0.15) dirs.add('left');
-                else if (dx > rect.width * 0.15) dirs.add('right');
-
-                if (dy < -rect.height * 0.15) dirs.add('up');
-                else if (dy > rect.height * 0.15) dirs.add('down');
-            }
-
+            const x = (clientX - rect.left) / rect.width - 0.5;
+            const y = (clientY - rect.top) / rect.height - 0.5;
+            if (Math.hypot(x, y) < 0.08) return dirs;
+            const diagonal = Math.tan(Math.PI / 8);
+            if (Math.abs(x) > Math.abs(y) * diagonal) dirs.push(x < 0 ? 'left' : 'right');
+            if (Math.abs(y) > Math.abs(x) * diagonal) dirs.push(y < 0 ? 'up' : 'down');
             return dirs;
         };
 
-        let lastDpadTouchTime = 0;
+        const buttons = [[btnLeft, 'left'], [btnRight, 'right'], [btnUp, 'up'], [btnDown, 'down']];
+        const startPress = (point, direction) => {
+            const { clientX, clientY } = point;
+            const button = direction || buttons.find(([el]) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+            })?.[1];
+            return { clientX, clientY, dragging: false, dirs: button ? [button] : padDirections(point) };
+        };
+
+        const movePress = (press, point) => {
+            // Ignore finger jitter until a deliberate slide, then track even back over the start.
+            if (!press.dragging && Math.hypot(point.clientX - press.clientX, point.clientY - press.clientY) < 7) return;
+            press.dragging = true;
+            press.dirs = padDirections(point);
+        };
+
+        let lastDpadTouchTime = -Infinity;
 
         arrowsZone.addEventListener('touchstart', (e) => {
             lastDpadTouchTime = performance.now();
@@ -531,7 +655,7 @@ export function bindInputControls(worldMap = {}) {
             SoundManager.ensureInit();
             for (let i = 0; i < e.changedTouches.length; i++) {
                 const t = e.changedTouches[i];
-                touchMap.set(t.identifier, getDirectionsForTouch(t));
+                touchMap.set(t.identifier, startPress(t));
             }
             updateDpadState();
         }, { passive: false });
@@ -543,7 +667,8 @@ export function bindInputControls(worldMap = {}) {
             if (e.cancelable) e.preventDefault();
             for (let i = 0; i < e.changedTouches.length; i++) {
                 const t = e.changedTouches[i];
-                touchMap.set(t.identifier, getDirectionsForTouch(t));
+                const press = touchMap.get(t.identifier);
+                if (press) movePress(press, t);
             }
             updateDpadState();
         }, { passive: false });
@@ -566,7 +691,7 @@ export function bindInputControls(worldMap = {}) {
             lastDpadTouchTime = performance.now();
             if (!e.touches || e.touches.length === 0) {
                 touchMap.clear();
-                mouseActive.clear();
+                mousePress = null;
                 inputSources.dpad.w = false;
                 inputSources.dpad.s = false;
                 inputSources.dpad.a = false;
@@ -574,6 +699,7 @@ export function bindInputControls(worldMap = {}) {
                 inputSources.pedals.gas = false;
                 inputSources.pedals.brake = false;
                 inputSources.touchButtons.space = false;
+                resetDpadTurnSmoothing();
                 syncGameStateKeys();
                 btnUp?.classList.remove('touch-active');
                 btnDown?.classList.remove('touch-active');
@@ -603,39 +729,29 @@ export function bindInputControls(worldMap = {}) {
         window.addEventListener('touchend', reconcileActiveTouches, { passive: true });
         window.addEventListener('touchcancel', reconcileActiveTouches, { passive: true });
 
-        const bindMouseButton = (btn, dir) => {
-            if (!btn) return;
-            btn.addEventListener('mousedown', (e) => {
-                // Ignore synthetic mouse events generated from touch
-                if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
-                if (performance.now() - lastDpadTouchTime < 600) return;
-                if (isGameplayInputSuspended()) return;
+        for (const [button, direction] of buttons) {
+            button?.addEventListener('mousedown', (e) => {
+                if (e.button !== 0 || e.sourceCapabilities?.firesTouchEvents) return;
+                if (performance.now() - lastDpadTouchTime < 600 || isGameplayInputSuspended()) return;
                 e.stopPropagation();
+                e.preventDefault();
                 SoundManager.ensureInit();
-                mouseActive.add(dir);
+                mousePress = startPress(e, direction);
                 updateDpadState();
             });
-            const handleMouseRelease = (e) => {
-                e.stopPropagation();
-                SoundManager.ensureInit();
-                mouseActive.delete(dir);
-                updateDpadState();
-            };
-            btn.addEventListener('mouseup', handleMouseRelease);
-            btn.addEventListener('mouseleave', handleMouseRelease);
-        };
+        }
 
-        window.addEventListener('mouseup', () => {
-            if (mouseActive.size > 0) {
-                mouseActive.clear();
-                updateDpadState();
-            }
+        window.addEventListener('mousemove', (e) => {
+            if (!mousePress) return;
+            if (e.buttons & 1) movePress(mousePress, e);
+            else mousePress = null;
+            updateDpadState();
         });
-
-        bindMouseButton(btnUp, 'up');
-        bindMouseButton(btnDown, 'down');
-        bindMouseButton(btnLeft, 'left');
-        bindMouseButton(btnRight, 'right');
+        window.addEventListener('mouseup', () => {
+            if (!mousePress) return;
+            mousePress = null;
+            updateDpadState();
+        });
     }
 
     const bindHoldButton = (btnId, onDown, onUp) => {

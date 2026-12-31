@@ -33,6 +33,7 @@ func TestStaticFS(t *testing.T) {
 		"js/quests.js",
 		"js/noon-cannon.js",
 		"js/camera-effects.js",
+		"js/bunnyhop.js",
 		"models/fountain.glb",
 		"models/dynamo_stadium.glb",
 		"models/ocean_cinema.glb",
