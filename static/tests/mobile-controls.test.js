@@ -1,6 +1,31 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { GAME_STATE } from '../js/state.js';
-import { bindInputControls, clearMovementInput, setTurboToggle, isTurboActive } from '../js/input.js';
+import {
+    bindInputControls,
+    clearMovementInput,
+    setTurboToggle,
+    isTurboActive,
+    inputSources,
+    syncGameStateKeys,
+    TOUCH_DRIVE_STEER_MIN,
+    TOUCH_DRIVE_STEER_MAX,
+    TOUCH_DRIVE_STEER_RAMP_SEC,
+    TOUCH_WALK_TURN_MIN_RATE,
+    TOUCH_WALK_TURN_MAX_RATE,
+    TOUCH_WALK_TURN_RAMP_SEC,
+    TOUCH_WALK_STRAFE_MIN,
+    TOUCH_WALK_STRAFE_MAX,
+    computeTouchDriveSteer,
+    computeTouchWalkTurnRate,
+    computeTouchWalkStrafeScale,
+    sampleDpadDriveSteer,
+    sampleDpadWalkTurn,
+    resetDpadTurnSmoothing
+} from '../js/input.js';
+import { Player, updateWorldVehicles } from '../js/entities.js';
+import { PhysicsEngine, stepSingleVehicleDynamics } from '../js/physics.js';
+import { World } from '../js/world.js';
+import { WALK_SPEED } from '../js/bunnyhop.js';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 
@@ -661,5 +686,347 @@ describe('HTML Structure & Layout Separation Verification', () => {
         const gasIndex = html.indexOf('id="btn-car-gas"');
         expect(brakeIndex).toBeGreaterThan(0);
         expect(gasIndex).toBeGreaterThan(brakeIndex);
+    });
+});
+
+function createMockPart() {
+    return { rotation: { x: 0, y: 0, z: 0 } };
+}
+
+function setupPlayerFixture(position = { x: 0, y: 0, z: 22 }, velocity = { x: 0, y: 0, z: 0 }) {
+    const origTHREE = globalThis.THREE;
+    const origPosition = Player.position;
+    const origVelocity = Player.velocity;
+    const origGroup = Player.group;
+    const origHead = Player.head;
+    const origLeftArm = Player.leftArm;
+    const origRightArm = Player.rightArm;
+    const origLeftLeg = Player.leftLeg;
+    const origRightLeg = Player.rightLeg;
+    const origIsGrounded = Player.isGrounded;
+    const origIsSwimming = Player.isSwimming;
+    const origSwimBlend = Player.swimBlend;
+    const origWalkCycle = Player.walkCycle;
+    const origEmoteTimer = Player.emoteTimer;
+    const origRotationY = Player.rotationY;
+    const origInVehicle = GAME_STATE.inVehicle;
+    const origCameraYaw = GAME_STATE.cameraYaw;
+    const origLastMouseMoveTime = GAME_STATE.lastMouseMoveTime;
+    const origIsDraggingCamera = GAME_STATE.isDraggingCamera;
+    const origEncounter = GAME_STATE.activePoliceEncounter;
+
+    globalThis.THREE = {
+        Vector3: class {
+            constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+            set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+            copy(p) { this.x = p.x; this.y = p.y; this.z = p.z; return this; }
+        }
+    };
+    Player.position = new globalThis.THREE.Vector3(position.x, position.y, position.z);
+    Player.velocity = new globalThis.THREE.Vector3(velocity.x, velocity.y, velocity.z);
+    Player.group = {
+        visible: true,
+        position: { set(x, y, z) { this.x = x; this.y = y; this.z = z; } },
+        rotation: { x: 0, y: 0 }
+    };
+    Player.head = createMockPart();
+    Player.leftArm = createMockPart();
+    Player.rightArm = createMockPart();
+    Player.leftLeg = createMockPart();
+    Player.rightLeg = createMockPart();
+    Player.isGrounded = true;
+    Player.isSwimming = false;
+    Player.swimBlend = 0;
+    Player.walkCycle = 0;
+    Player.emoteTimer = 0;
+    Player.rotationY = Math.PI;
+    GAME_STATE.inVehicle = null;
+    GAME_STATE.cameraYaw = 0;
+    GAME_STATE.lastMouseMoveTime = 0;
+    GAME_STATE.isDraggingCamera = false;
+    GAME_STATE.activePoliceEncounter = null;
+    PhysicsEngine.clear();
+    clearMovementInput();
+
+    return () => {
+        clearMovementInput();
+        PhysicsEngine.clear();
+        Player.position = origPosition;
+        Player.velocity = origVelocity;
+        Player.group = origGroup;
+        Player.head = origHead;
+        Player.leftArm = origLeftArm;
+        Player.rightArm = origRightArm;
+        Player.leftLeg = origLeftLeg;
+        Player.rightLeg = origRightLeg;
+        Player.isGrounded = origIsGrounded;
+        Player.isSwimming = origIsSwimming;
+        Player.swimBlend = origSwimBlend;
+        Player.walkCycle = origWalkCycle;
+        Player.emoteTimer = origEmoteTimer;
+        Player.rotationY = origRotationY;
+        GAME_STATE.inVehicle = origInVehicle;
+        GAME_STATE.cameraYaw = origCameraYaw;
+        GAME_STATE.lastMouseMoveTime = origLastMouseMoveTime;
+        GAME_STATE.isDraggingCamera = origIsDraggingCamera;
+        GAME_STATE.activePoliceEncounter = origEncounter;
+        globalThis.THREE = origTHREE;
+    };
+}
+
+function angleDiff(a, b) {
+    return Math.atan2(Math.sin(a - b), Math.cos(a - b));
+}
+
+describe('Mobile Controls - Touchscreen Turn Sensitivity & Smoothing', () => {
+    let originalDocument;
+    let originalWindow;
+    let mockElements;
+
+    beforeEach(() => {
+        originalDocument = globalThis.document;
+        originalWindow = globalThis.window;
+        const res = setupMockDOM();
+        mockElements = res.mockElements;
+        resetDpadTurnSmoothing();
+    });
+
+    afterEach(() => {
+        clearMovementInput();
+        globalThis.document = originalDocument;
+        globalThis.window = originalWindow;
+    });
+
+    test('ramp curves increase monotonically from gentle minimum to cap and handle invalid input', () => {
+        expect(computeTouchDriveSteer(0)).toBe(TOUCH_DRIVE_STEER_MIN);
+        expect(computeTouchDriveSteer(-1)).toBe(TOUCH_DRIVE_STEER_MIN);
+        expect(computeTouchDriveSteer(NaN)).toBe(TOUCH_DRIVE_STEER_MIN);
+        expect(computeTouchDriveSteer(TOUCH_DRIVE_STEER_RAMP_SEC * 0.5)).toBeGreaterThan(TOUCH_DRIVE_STEER_MIN);
+        expect(computeTouchDriveSteer(TOUCH_DRIVE_STEER_RAMP_SEC * 0.5)).toBeLessThan(TOUCH_DRIVE_STEER_MAX);
+        expect(computeTouchDriveSteer(TOUCH_DRIVE_STEER_RAMP_SEC)).toBeCloseTo(TOUCH_DRIVE_STEER_MAX, 6);
+        expect(computeTouchDriveSteer(5)).toBe(TOUCH_DRIVE_STEER_MAX);
+
+        expect(computeTouchWalkTurnRate(0)).toBe(TOUCH_WALK_TURN_MIN_RATE);
+        expect(computeTouchWalkTurnRate(-0.5)).toBe(TOUCH_WALK_TURN_MIN_RATE);
+        expect(computeTouchWalkTurnRate(TOUCH_WALK_TURN_RAMP_SEC * 0.5)).toBeGreaterThan(TOUCH_WALK_TURN_MIN_RATE);
+        expect(computeTouchWalkTurnRate(TOUCH_WALK_TURN_RAMP_SEC)).toBeCloseTo(TOUCH_WALK_TURN_MAX_RATE, 6);
+        expect(computeTouchWalkTurnRate(10)).toBe(TOUCH_WALK_TURN_MAX_RATE);
+
+        expect(computeTouchWalkStrafeScale(0)).toBe(TOUCH_WALK_STRAFE_MIN);
+        expect(computeTouchWalkStrafeScale(TOUCH_WALK_TURN_RAMP_SEC * 0.5)).toBeGreaterThan(TOUCH_WALK_STRAFE_MIN);
+        expect(computeTouchWalkStrafeScale(TOUCH_WALK_TURN_RAMP_SEC)).toBeCloseTo(TOUCH_WALK_STRAFE_MAX, 6);
+        expect(computeTouchWalkStrafeScale(10)).toBe(TOUCH_WALK_STRAFE_MAX);
+    });
+
+    test('sampling resets on release, reversal, clearMovementInput, and yields to keyboard input', () => {
+        const dt = 0.1;
+        inputSources.dpad.a = true;
+        syncGameStateKeys();
+
+        const first = sampleDpadDriveSteer(dt);
+        expect(first).toBeCloseTo(TOUCH_DRIVE_STEER_MIN, 6);
+        const second = sampleDpadDriveSteer(dt);
+        expect(second).toBeGreaterThan(first);
+        sampleDpadDriveSteer(0.5);
+        expect(sampleDpadDriveSteer(dt)).toBeGreaterThan(second);
+
+        // Direction reversal resets gently to minimum magnitude on opposite sign
+        inputSources.dpad.a = false;
+        inputSources.dpad.d = true;
+        syncGameStateKeys();
+        expect(sampleDpadDriveSteer(dt)).toBeCloseTo(-TOUCH_DRIVE_STEER_MIN, 6);
+
+        // Physical keyboard overrides D-pad smoothing
+        inputSources.keyboard.d = true;
+        syncGameStateKeys();
+        expect(sampleDpadDriveSteer(dt)).toBe(0);
+        expect(sampleDpadWalkTurn(dt)).toEqual({ dir: 0, turnRate: 0, strafeScale: 0 });
+        inputSources.keyboard.d = false;
+        syncGameStateKeys();
+
+        // After keyboard release, D-pad restarts from gentle minimum
+        expect(sampleDpadDriveSteer(dt)).toBeCloseTo(-TOUCH_DRIVE_STEER_MIN, 6);
+
+        // Walk ramp also resets on clearMovementInput
+        const w1 = sampleDpadWalkTurn(0.2);
+        expect(w1.dir).toBe(-1);
+        expect(w1.turnRate).toBeCloseTo(TOUCH_WALK_TURN_MIN_RATE, 6);
+        const w2 = sampleDpadWalkTurn(0.2);
+        expect(w2.turnRate).toBeGreaterThan(w1.turnRate);
+
+        clearMovementInput();
+        expect(sampleDpadDriveSteer(dt)).toBe(0);
+        expect(sampleDpadWalkTurn(dt)).toEqual({ dir: 0, turnRate: 0, strafeScale: 0 });
+    });
+
+    test('driving with D-pad turns much more gently on short holds while still turning fully when held', () => {
+        const dt = 0.02;
+        const makeCar = () => ({
+            x: 0, y: 0, z: 0, vx: 0, vz: 15, yaw: 0, yawRate: 0, speed: 15,
+            tractionLoss: 0, isDrifting: false, isBraking: false, isAwake: true,
+            mass: 1500, width: 1.9, length: 4.4
+        });
+
+        const dpadCar = makeCar();
+        const kbdCar = makeCar();
+        inputSources.dpad.a = true;
+        syncGameStateKeys();
+
+        // Short 0.25s hold (~13 steps of 0.02s)
+        const shortSteps = 13;
+        for (let i = 0; i < shortSteps; i++) {
+            const steer = sampleDpadDriveSteer(dt);
+            stepSingleVehicleDynamics(dpadCar, { throttle: 0, steer, handbrake: false, boost: false }, dt);
+            stepSingleVehicleDynamics(kbdCar, { throttle: 0, steer: 1, handbrake: false, boost: false }, dt);
+        }
+        expect(dpadCar.yaw).toBeGreaterThan(0);
+        expect(dpadCar.yaw).toBeLessThan(kbdCar.yaw * 0.5);
+
+        // Continue holding up to 1.2s total: D-pad reaches a full sharp turn
+        for (let i = shortSteps; i < 60; i++) {
+            const steer = sampleDpadDriveSteer(dt);
+            stepSingleVehicleDynamics(dpadCar, { throttle: 0, steer, handbrake: false, boost: false }, dt);
+        }
+        expect(dpadCar.yaw).toBeGreaterThan(1.0);
+
+        // Reversing direction immediately restarts at TOUCH_DRIVE_STEER_MIN magnitude
+        inputSources.dpad.a = false;
+        inputSources.dpad.d = true;
+        syncGameStateKeys();
+        expect(sampleDpadDriveSteer(dt)).toBeCloseTo(-TOUCH_DRIVE_STEER_MIN, 6);
+    });
+
+    test('updateWorldVehicles applies gentle D-pad steer while leaving keyboard steer at full 1.0', () => {
+        const origVehicles = World.vehicles;
+        const origInVehicle = GAME_STATE.inVehicle;
+        const makeVehicle = () => ({
+            id: 'car-test',
+            x: 0, y: 0, z: 0, vx: 0, vz: 15, yaw: 0, yawRate: 0, speed: 15,
+            tractionLoss: 0, isDrifting: false, isBraking: false, isAwake: true,
+            mass: 1500, width: 1.9, length: 4.4,
+            group: { position: { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; } }, rotation: { y: 0 } },
+            wheels: []
+        });
+
+        try {
+            const dpadCar = makeVehicle();
+            World.vehicles = [dpadCar];
+            GAME_STATE.inVehicle = dpadCar;
+            const zone = mockElements['touch-arrows-zone'];
+            zone.dispatchEvent('touchstart', {
+                changedTouches: [{ identifier: 30, clientX: 35, clientY: 250 }]
+            });
+            for (let i = 0; i < 12; i++) {
+                updateWorldVehicles(0.02, {});
+            }
+
+            clearMovementInput();
+            const kbdCar = makeVehicle();
+            World.vehicles = [kbdCar];
+            GAME_STATE.inVehicle = kbdCar;
+            inputSources.keyboard.a = true;
+            syncGameStateKeys();
+            for (let i = 0; i < 12; i++) {
+                updateWorldVehicles(0.02, {});
+            }
+
+            expect(dpadCar.yaw).toBeGreaterThan(0);
+            expect(dpadCar.yaw).toBeLessThan(kbdCar.yaw * 0.5);
+        } finally {
+            World.vehicles = origVehicles;
+            GAME_STATE.inVehicle = origInVehicle;
+            clearMovementInput();
+        }
+    });
+
+    test('walking with pure D-pad left pivots smoothly in place with camera locked and zero sideways burst', () => {
+        const teardown = setupPlayerFixture();
+        try {
+            const zone = mockElements['touch-arrows-zone'];
+            zone.dispatchEvent('touchstart', {
+                changedTouches: [{ identifier: 31, clientX: 35, clientY: 250 }]
+            });
+
+            // 0.25s hold (25 frames @ 0.01s)
+            for (let i = 0; i < 25; i++) {
+                Player.update(0.01, null);
+            }
+
+            expect(GAME_STATE.cameraYaw).toBeGreaterThan(0.10);
+            expect(GAME_STATE.cameraYaw).toBeLessThan(0.25);
+            expect(Math.abs(angleDiff(Player.rotationY, GAME_STATE.cameraYaw + Math.PI))).toBeLessThan(0.01);
+            expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeLessThan(0.05);
+        } finally {
+            teardown();
+        }
+    });
+
+    test('walking with D-pad up+left turns forward smoothly without snapping 45 degrees', () => {
+        const teardown = setupPlayerFixture();
+        try {
+            const zone = mockElements['touch-arrows-zone'];
+            // Diagonal up-left touch
+            zone.dispatchEvent('touchstart', {
+                changedTouches: [{ identifier: 32, clientX: 70, clientY: 235 }]
+            });
+            expect(GAME_STATE.keys.w).toBe(true);
+            expect(GAME_STATE.keys.a).toBe(true);
+
+            for (let i = 0; i < 30; i++) {
+                Player.update(0.01, null);
+            }
+
+            expect(GAME_STATE.cameraYaw).toBeGreaterThan(0.12);
+            expect(GAME_STATE.cameraYaw).toBeLessThan(0.35);
+            expect(Math.abs(angleDiff(Player.rotationY, GAME_STATE.cameraYaw + Math.PI))).toBeLessThan(0.01);
+            expect(Player.position.z).toBeLessThan(22);
+            expect(Player.position.x).toBeLessThan(0);
+        } finally {
+            teardown();
+        }
+    });
+
+    test('walking with D-pad left during manual camera drag keeps cameraYaw fixed and attenuates strafe speed', () => {
+        const teardown = setupPlayerFixture();
+        try {
+            GAME_STATE.lastMouseMoveTime = performance.now();
+            const startYaw = GAME_STATE.cameraYaw;
+            const zone = mockElements['touch-arrows-zone'];
+            zone.dispatchEvent('touchstart', {
+                changedTouches: [{ identifier: 33, clientX: 35, clientY: 250 }]
+            });
+
+            Player.update(0.016, null);
+            const firstSpeed = Math.hypot(Player.velocity.x, Player.velocity.z);
+            expect(GAME_STATE.cameraYaw).toBe(startYaw);
+            expect(firstSpeed).toBeCloseTo(WALK_SPEED * TOUCH_WALK_STRAFE_MIN, 2);
+            expect(Player.velocity.x).toBeLessThan(0);
+
+            for (let i = 0; i < 30; i++) {
+                Player.update(0.016, null);
+            }
+            const rampedSpeed = Math.hypot(Player.velocity.x, Player.velocity.z);
+            expect(GAME_STATE.cameraYaw).toBe(startYaw);
+            expect(rampedSpeed).toBeGreaterThan(firstSpeed);
+            expect(rampedSpeed).toBeLessThanOrEqual(WALK_SPEED * TOUCH_WALK_STRAFE_MAX + 0.01);
+        } finally {
+            teardown();
+        }
+    });
+
+    test('walking with physical keyboard A keeps instant full-speed strafe and does not rotate cameraYaw', () => {
+        const teardown = setupPlayerFixture();
+        try {
+            const startYaw = GAME_STATE.cameraYaw;
+            inputSources.keyboard.a = true;
+            syncGameStateKeys();
+
+            Player.update(0.016, null);
+            expect(GAME_STATE.cameraYaw).toBe(startYaw);
+            expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeCloseTo(WALK_SPEED, 3);
+            expect(Player.velocity.x).toBeLessThan(0);
+        } finally {
+            teardown();
+        }
     });
 });
