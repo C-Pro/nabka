@@ -600,3 +600,79 @@ func TestPoliceMsgPackZeroAndNegativeValues(t *testing.T) {
 		}
 	}
 }
+
+func TestDrivingMoveDentsValidation(t *testing.T) {
+	baseMove := func(dents any) map[string]any {
+		m := map[string]any{
+			"type":   "move",
+			"mode":   "driving",
+			"car_id": "car_0",
+			"x":      1.0,
+			"y":      0.02,
+			"z":      2.0,
+			"speed":  12.0,
+			"yaw":    0.5,
+			"drift":  false,
+			"lights": true,
+		}
+		if dents != nil {
+			m["dents"] = dents
+		}
+		return m
+	}
+
+	// Valid dent record is accepted and copied.
+	validDents := [][]float64{{1.43, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0}}
+	b, err := msgpack.Marshal(baseMove(validDents))
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	out, err := ParseDrivingMove(b, "vasya")
+	if err != nil {
+		t.Fatalf("unexpected parse error for valid dents: %v", err)
+	}
+	if len(out.Dents) != 1 || len(out.Dents[0]) != 8 || out.Dents[0][0] != 1.43 || out.Dents[0][5] != 0.28 {
+		t.Fatalf("unexpected parsed dents: %+v", out.Dents)
+	}
+	// Mutating the input copy must not affect the parsed message.
+	validDents[0][0] = 99
+	if out.Dents[0][0] != 1.43 {
+		t.Fatalf("expected defensive copy of dents, got %+v", out.Dents)
+	}
+
+	// Omitting dents is valid and yields nil.
+	b, _ = msgpack.Marshal(baseMove(nil))
+	out, err = ParseDrivingMove(b, "vasya")
+	if err != nil || out.Dents != nil {
+		t.Fatalf("expected nil dents without field, got dents=%+v err=%v", out.Dents, err)
+	}
+
+	tooMany := make([][]float64, MaxVehicleDents+1)
+	for i := range tooMany {
+		tooMany[i] = []float64{1.0, 0.0, 1.0, 0.2, 0.0, 0.0, 0, 0}
+	}
+	invalidCases := []struct {
+		name  string
+		dents [][]float64
+	}{
+		{"too_many", tooMany},
+		{"short_record", [][]float64{{1, 2, 3}}},
+		{"nan_value", [][]float64{{math.NaN(), 0, 1, 0.2, 0, 0, 0, 0}}},
+		{"radius_low", [][]float64{{0, 0, 0.05, 0.2, 0, 0, 0, 0}}},
+		{"radius_high", [][]float64{{0, 0, 9, 0.2, 0, 0, 0, 0}}},
+		{"position_far", [][]float64{{0, 9, 1, 0.2, 0, 0, 0, 0}}},
+		{"depth_high", [][]float64{{0, 0, 1, 5, 0, 0, 0, 0}}},
+		{"bend_high", [][]float64{{0, 0, 1, 0.2, 4, 0, 0, 0}}},
+		{"pole_radius_high", [][]float64{{0, 0, 1, 0.2, 0, 2, 0, 0}}},
+		{"normal_out_of_range", [][]float64{{0, 0, 1, 0.2, 0, 0, 2, 0}}},
+	}
+	for _, tc := range invalidCases {
+		b, err := msgpack.Marshal(baseMove(tc.dents))
+		if err != nil {
+			t.Fatalf("%s: marshal error: %v", tc.name, err)
+		}
+		if _, err := ParseDrivingMove(b, "vasya"); err == nil {
+			t.Fatalf("%s: expected validation error, got none", tc.name)
+		}
+	}
+}

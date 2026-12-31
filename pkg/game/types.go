@@ -122,20 +122,21 @@ type InboundPedestrianMoveMsg struct {
 
 // InboundDrivingMoveMsg represents an incoming vehicle update.
 type InboundDrivingMoveMsg struct {
-	Type     string   `msgpack:"type"`
-	Username string   `msgpack:"username,omitempty"`
-	Mode     string   `msgpack:"mode"`
-	CarID    *string  `msgpack:"car_id"`
-	X        *float64 `msgpack:"x"`
-	Y        *float64 `msgpack:"y"`
-	Z        *float64 `msgpack:"z"`
-	Speed    *float64 `msgpack:"speed"`
-	Yaw      *float64 `msgpack:"yaw"`
-	Drift    *bool    `msgpack:"drift"`
-	Lights   *bool    `msgpack:"lights"`
-	VX       *float64 `msgpack:"vx"`
-	VZ       *float64 `msgpack:"vz"`
-	YawRate  *float64 `msgpack:"yaw_rate"`
+	Type     string      `msgpack:"type"`
+	Username string      `msgpack:"username,omitempty"`
+	Mode     string      `msgpack:"mode"`
+	CarID    *string     `msgpack:"car_id"`
+	X        *float64    `msgpack:"x"`
+	Y        *float64    `msgpack:"y"`
+	Z        *float64    `msgpack:"z"`
+	Speed    *float64    `msgpack:"speed"`
+	Yaw      *float64    `msgpack:"yaw"`
+	Drift    *bool       `msgpack:"drift"`
+	Lights   *bool       `msgpack:"lights"`
+	VX       *float64    `msgpack:"vx"`
+	VZ       *float64    `msgpack:"vz"`
+	YawRate  *float64    `msgpack:"yaw_rate"`
+	Dents    [][]float64 `msgpack:"dents,omitempty"`
 }
 
 // InboundChatMsg represents an incoming chat message.
@@ -200,22 +201,23 @@ type OutboundPedestrianMoveMsg struct {
 
 // OutboundDrivingMoveMsg broadcasts verified vehicle movement.
 type OutboundDrivingMoveMsg struct {
-	Username     string  `msgpack:"username"`
-	Type         string  `msgpack:"type"`
-	Mode         string  `msgpack:"mode"`
-	CarID        string  `msgpack:"car_id"`
-	X            float64 `msgpack:"x"`
-	Y            float64 `msgpack:"y"`
-	Z            float64 `msgpack:"z"`
-	Speed        float64 `msgpack:"speed"`
-	Yaw          float64 `msgpack:"yaw"`
-	Drift        bool    `msgpack:"drift"`
-	Lights       bool    `msgpack:"lights"`
-	VX           float64 `msgpack:"vx"`
-	VZ           float64 `msgpack:"vz"`
-	YawRate      float64 `msgpack:"yaw_rate"`
-	Sequence     uint64  `msgpack:"sequence"`
-	SampleTimeMS float64 `msgpack:"sample_time_ms"`
+	Username     string      `msgpack:"username"`
+	Type         string      `msgpack:"type"`
+	Mode         string      `msgpack:"mode"`
+	CarID        string      `msgpack:"car_id"`
+	X            float64     `msgpack:"x"`
+	Y            float64     `msgpack:"y"`
+	Z            float64     `msgpack:"z"`
+	Speed        float64     `msgpack:"speed"`
+	Yaw          float64     `msgpack:"yaw"`
+	Drift        bool        `msgpack:"drift"`
+	Lights       bool        `msgpack:"lights"`
+	VX           float64     `msgpack:"vx"`
+	VZ           float64     `msgpack:"vz"`
+	YawRate      float64     `msgpack:"yaw_rate"`
+	Sequence     uint64      `msgpack:"sequence"`
+	SampleTimeMS float64     `msgpack:"sample_time_ms"`
+	Dents        [][]float64 `msgpack:"dents,omitempty"`
 }
 
 // OutboundChatMsg forwards verified chat to display in chat and speech bubbles.
@@ -385,20 +387,21 @@ type OutboundVehicleImpulseMsg struct {
 
 // CarState tracks the last seen world position and state of a vehicle.
 type CarState struct {
-	CarID        string  `msgpack:"car_id"`
-	X            float64 `msgpack:"x"`
-	Y            float64 `msgpack:"y"`
-	Z            float64 `msgpack:"z"`
-	Speed        float64 `msgpack:"speed"`
-	Yaw          float64 `msgpack:"yaw"`
-	Drift        bool    `msgpack:"drift"`
-	Lights       bool    `msgpack:"lights"`
-	Driver       string  `msgpack:"driver,omitempty"` // Active driver username, or empty if parked
-	VX           float64 `msgpack:"vx"`
-	VZ           float64 `msgpack:"vz"`
-	YawRate      float64 `msgpack:"yaw_rate"`
-	Sequence     uint64  `msgpack:"sequence"`
-	SampleTimeMS float64 `msgpack:"sample_time_ms"`
+	CarID        string      `msgpack:"car_id"`
+	X            float64     `msgpack:"x"`
+	Y            float64     `msgpack:"y"`
+	Z            float64     `msgpack:"z"`
+	Speed        float64     `msgpack:"speed"`
+	Yaw          float64     `msgpack:"yaw"`
+	Drift        bool        `msgpack:"drift"`
+	Lights       bool        `msgpack:"lights"`
+	Driver       string      `msgpack:"driver,omitempty"` // Active driver username, or empty if parked
+	VX           float64     `msgpack:"vx"`
+	VZ           float64     `msgpack:"vz"`
+	YawRate      float64     `msgpack:"yaw_rate"`
+	Sequence     uint64      `msgpack:"sequence"`
+	SampleTimeMS float64     `msgpack:"sample_time_ms"`
+	Dents        [][]float64 `msgpack:"dents,omitempty"`
 }
 
 // UserState tracks the last seen movement state of an active player.
@@ -606,8 +609,13 @@ func ParseDrivingMove(data []byte, verifiedUsername string) (*OutboundDrivingMov
 			*field.target = *field.value
 		}
 	}
+	dents, err := validateVehicleDents(in.Dents)
+	if err != nil {
+		return nil, err
+	}
 	return &OutboundDrivingMoveMsg{
 		VX: vx, VZ: vz, YawRate: yawRate,
+		Dents:    dents,
 		Username: verifiedUsername,
 		Type:     TypeMove,
 		Mode:     ModeDriving,
@@ -620,6 +628,58 @@ func ParseDrivingMove(data []byte, verifiedUsername string) (*OutboundDrivingMov
 		Drift:    *in.Drift,
 		Lights:   *in.Lights,
 	}, nil
+}
+
+// Vehicle dent records are car-local destruction descriptors synced with driving
+// state: [x, z, r, depth, bend, poleR, nx, nz] (see static/js/vehicle-damage.js).
+const (
+	MaxVehicleDents   = 8
+	vehicleDentFields = 8
+)
+
+// validateVehicleDents checks shape, finiteness and bounds of inbound dent records
+// and returns a defensive copy ready for broadcast and storage.
+func validateVehicleDents(raw [][]float64) ([][]float64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > MaxVehicleDents {
+		return nil, fmt.Errorf("vehicle dents exceed maximum of %d records", MaxVehicleDents)
+	}
+	out := make([][]float64, 0, len(raw))
+	for _, dent := range raw {
+		if len(dent) != vehicleDentFields {
+			return nil, fmt.Errorf("each vehicle dent must have %d numbers, got %d", vehicleDentFields, len(dent))
+		}
+		for _, v := range dent {
+			if !IsFinite(v) {
+				return nil, errors.New("vehicle dent values must be finite")
+			}
+		}
+		x, z, r, depth, bend, poleR, nx, nz := dent[0], dent[1], dent[2], dent[3], dent[4], dent[5], dent[6], dent[7]
+		if x < -5 || x > 5 || z < -5 || z > 5 {
+			return nil, errors.New("vehicle dent position out of bounds")
+		}
+		if r < 0.15 || r > 4.5 {
+			return nil, errors.New("vehicle dent radius out of bounds")
+		}
+		if depth < 0 || depth > 1.2 {
+			return nil, errors.New("vehicle dent depth out of bounds")
+		}
+		if bend < -2 || bend > 2 {
+			return nil, errors.New("vehicle dent bend out of bounds")
+		}
+		if poleR < 0 || poleR > 1 {
+			return nil, errors.New("vehicle dent pole radius out of bounds")
+		}
+		if nx < -1 || nx > 1 || nz < -1 || nz > 1 {
+			return nil, errors.New("vehicle dent normal out of bounds")
+		}
+		copied := make([]float64, vehicleDentFields)
+		copy(copied, dent)
+		out = append(out, copied)
+	}
+	return out, nil
 }
 
 // ParseChat decodes and validates chat messages.

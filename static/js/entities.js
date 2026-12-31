@@ -9,6 +9,8 @@ import { completePOI, triggerPlayerSpeech, showToast, closeNpcDialogue, dismissI
 import { ModelLoader, ModelBuilders } from './models.js';
 import { WALK_SPEED, SPRINT_SPEED, MAX_BUNNYHOP_SPEED, JUMP_SPEED, GRAVITY, AIR_MAX_WISHSPEED, AIR_ACCELERATE, GROUND_FRICTION_FACTOR, computeWishDirection, applyAirAcceleration, applyCasualAirAcceleration, clampHorizontalSpeed } from './bunnyhop.js';
 import { clearJumpAndBrakeInput } from './input.js';
+import { registerCrashDamage, getDetachedWheels, getVehicleDamageEffects } from './vehicle-damage.js';
+import { prepareVehicleMesh, applyVehicleDamageMesh, restoreVehicleMesh } from './vehicle-damage-mesh.js';
 
 export const Player = {
     group: null,
@@ -921,6 +923,7 @@ export function createJDMCar(name, colorHex, x, z, rotY = 0, onToggleDrive = nul
         isBraking: false,
         tractionLoss: 0,
         steering: 0,
+        dents: [],
         remoteDriver: null,
         netTarget: null,
         spawnX: x,
@@ -945,6 +948,8 @@ export function createJDMCar(name, colorHex, x, z, rotY = 0, onToggleDrive = nul
             this.netTarget = null;
             this.snapshotBuffer = null;
             resetVehiclePose(this);
+            restoreVehicleMesh(this);
+            clearVehicleDebris(this.id);
             if (this.group && this.group.position) {
                 this.group.position.set(this.spawnX, this.y, this.spawnZ);
                 this.group.rotation.y = this.spawnRotY || 0;
@@ -955,6 +960,7 @@ export function createJDMCar(name, colorHex, x, z, rotY = 0, onToggleDrive = nul
         }
     };
 
+    prepareVehicleMesh(carObj);
     World.vehicles.push(carObj);
 
     World.interactables.push({
@@ -1114,7 +1120,88 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
     return true;
 }
 
+const vehicleDebris = [];
+const WHEEL_GROUND_Y = 0.34;
+const DEBRIS_TTL_SEC = 60;
+
+function clearVehicleDebris(carId) {
+    for (let i = vehicleDebris.length - 1; i >= 0; i--) {
+        const d = vehicleDebris[i];
+        if (d.carId !== carId) continue;
+        if (d.mesh && d.mesh.parent && typeof d.mesh.parent.remove === 'function') d.mesh.parent.remove(d.mesh);
+        vehicleDebris.splice(i, 1);
+    }
+}
+
+function spawnWheelDebris(car, wheelInfo) {
+    const mesh = wheelInfo && wheelInfo.mesh;
+    if (!mesh || !World.scene || typeof World.scene.add !== 'function') return;
+    if (mesh.parent && typeof mesh.parent.remove === 'function') mesh.parent.remove(mesh);
+    if (mesh.position && typeof mesh.position.set === 'function') mesh.position.set(wheelInfo.x, wheelInfo.y, wheelInfo.z);
+    if (mesh.quaternion && wheelInfo.quaternion && typeof mesh.quaternion.copy === 'function') mesh.quaternion.copy(wheelInfo.quaternion);
+    World.scene.add(mesh);
+    vehicleDebris.push({
+        carId: car.id,
+        mesh,
+        vx: (Number(car.vx) || 0) * 0.55 + (Math.random() - 0.5) * 3,
+        vz: (Number(car.vz) || 0) * 0.55 + (Math.random() - 0.5) * 3,
+        vy: 2.2 + Math.random() * 2.4,
+        spinX: (Math.random() - 0.5) * 12,
+        spinZ: (Math.random() - 0.5) * 12,
+        grounded: false,
+        age: 0
+    });
+}
+
+function updateVehicleDebris(dt) {
+    if (!vehicleDebris.length) return;
+    const step = Math.min(0.05, Math.max(0, dt));
+    for (let i = vehicleDebris.length - 1; i >= 0; i--) {
+        const d = vehicleDebris[i];
+        d.age += step;
+        if (d.age > DEBRIS_TTL_SEC) {
+            if (d.mesh && d.mesh.parent && typeof d.mesh.parent.remove === 'function') d.mesh.parent.remove(d.mesh);
+            vehicleDebris.splice(i, 1);
+            continue;
+        }
+        const mesh = d.mesh;
+        if (!mesh || !mesh.position) continue;
+        if (!d.grounded) {
+            d.vy -= 9.81 * step;
+            mesh.position.x += d.vx * step;
+            mesh.position.y += d.vy * step;
+            mesh.position.z += d.vz * step;
+            if (mesh.rotation) {
+                mesh.rotation.x += d.spinX * step;
+                mesh.rotation.z += d.spinZ * step;
+            }
+            if (mesh.position.y <= WHEEL_GROUND_Y) {
+                mesh.position.y = WHEEL_GROUND_Y;
+                if (Math.abs(d.vy) < 1.4) {
+                    d.grounded = true;
+                    d.vx = 0;
+                    d.vz = 0;
+                } else {
+                    d.vy = -d.vy * 0.35;
+                    d.vx *= 0.6;
+                    d.vz *= 0.6;
+                    d.spinX *= 0.5;
+                    d.spinZ *= 0.5;
+                }
+            }
+        }
+    }
+}
+
+function syncVehicleDamageVisual(car) {
+    if (!car || !car.group) return;
+    const lost = getDetachedWheels(car);
+    const result = applyVehicleDamageMesh(car, lost);
+    for (const wheelInfo of result.wheelsLost) spawnWheelDebris(car, wheelInfo);
+}
+
 export function updateWorldVehicles(dt, worldMap = null) {
+    updateVehicleDebris(dt);
     const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
     if (GAME_STATE.policeCars instanceof Map) {
         for (const car of GAME_STATE.policeCars.values()) {
@@ -1185,6 +1272,7 @@ export function updateWorldVehicles(dt, worldMap = null) {
         ? [...World.vehicles, ...GAME_STATE.policeCars.values()]
         : World.vehicles;
     const events = stepWorldVehiclePhysics(allVehicles, dt, PhysicsEngine, bounds, GAME_STATE.inVehicle, input);
+    const damagedCars = registerCrashDamage(events);
 
     // Trigger crash audio & particle effects for high-energy collisions
     for (const ev of events) {
@@ -1193,6 +1281,18 @@ export function updateWorldVehicles(dt, worldMap = null) {
             SoundManager.playCrashSound(intensity);
             World.spawnDriftSmoke(ev.contactX, ev.contactZ);
         }
+    }
+    for (const car of damagedCars) {
+        const latest = car.dents.length ? car.dents[car.dents.length - 1] : null;
+        if (latest) {
+            const cosY = Math.cos(car.yaw || 0);
+            const sinY = Math.sin(car.yaw || 0);
+            const worldX = car.x + latest.x * cosY + latest.z * sinY;
+            const worldZ = car.z - latest.x * sinY + latest.z * cosY;
+            World.spawnDriftSmoke(worldX, worldZ);
+            World.spawnDriftSmoke(worldX, worldZ);
+        }
+        syncVehicleDamageVisual(car);
     }
 
     // Sync visuals and auxiliary behaviors
@@ -1259,6 +1359,12 @@ export function updateWorldVehicles(dt, worldMap = null) {
                 car.group.position.z = pose.z;
                 car.group.rotation.y = pose.yaw;
             }
+        }
+        syncVehicleDamageVisual(car);
+        if (getVehicleDamageEffects(car).total > 0.45 && Math.random() < dt * 5) {
+            const engineX = car.x + Math.sin(car.yaw || 0) * 1.6;
+            const engineZ = car.z + Math.cos(car.yaw || 0) * 1.6;
+            World.spawnDriftSmoke(engineX, engineZ);
         }
     }
 }

@@ -2490,3 +2490,80 @@ func TestMultiplayer_FineStopReconnect66666UnblockedAndBumpSplit(t *testing.T) {
 		t.Fatalf("expected immediate re-drive on car_0 after 66666 choice, got %+v (err=%v)", bobDrive, err)
 	}
 }
+
+func TestHubRelaysVehicleDents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hub := NewHub(ctx)
+	defer hub.Stop()
+	hub.SetSimAutoTick(false)
+
+	readMove := func(ch <-chan []byte) *OutboundDrivingMoveMsg {
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case b := <-ch:
+				var probe map[string]any
+				if err := msgpack.Unmarshal(b, &probe); err != nil || probe["type"] != TypeMove {
+					continue
+				}
+				var msg OutboundDrivingMoveMsg
+				if err := msgpack.Unmarshal(b, &msg); err != nil {
+					t.Fatalf("failed to decode driving move: %v", err)
+				}
+				return &msg
+			case <-deadline:
+				t.Fatal("timed out waiting for driving move")
+				return nil
+			}
+		}
+	}
+
+	vasya := &Client{Username: "vasya", send: make(chan []byte, 32)}
+	petya := &Client{Username: "petya", send: make(chan []byte, 32)}
+	if !hub.Register(vasya) || !hub.Register(petya) {
+		t.Fatal("failed to register clients")
+	}
+
+	dents := [][]float64{{1.43, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0}}
+	move := &OutboundDrivingMoveMsg{
+		Username: "vasya",
+		Type:     TypeMove,
+		Mode:     ModeDriving,
+		CarID:    "car_0",
+		X:        1.5,
+		Y:        0.02,
+		Z:        3,
+		Speed:    14,
+		Yaw:      0.2,
+		Lights:   true,
+		Dents:    dents,
+	}
+	data, err := msgpack.Marshal(move)
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	hub.BroadcastDrivingMove(vasya, move, data)
+
+	got := readMove(petya.send)
+	if len(got.Dents) != 1 || len(got.Dents[0]) != 8 || got.Dents[0][4] != 0.9 {
+		t.Fatalf("expected relayed dents, got %+v", got.Dents)
+	}
+
+	snap := hub.Snapshot()
+	car, ok := snap.Cars["car_0"]
+	if !ok || len(car.Dents) != 1 || car.Dents[0][0] != 1.43 {
+		t.Fatalf("expected dents stored on tracked car, got %+v", car)
+	}
+
+	// Late joiner baseline must carry the stored damage so it renders the same wreck.
+	late := &Client{Username: "late", send: make(chan []byte, 32)}
+	if !hub.Register(late) {
+		t.Fatal("failed to register late joiner")
+	}
+	baseline := readMove(late.send)
+	if baseline.CarID != "car_0" || len(baseline.Dents) != 1 || baseline.Dents[0][0] != 1.43 {
+		t.Fatalf("expected baseline car dents for late joiner, got %+v", baseline)
+	}
+}

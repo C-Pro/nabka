@@ -1,4 +1,5 @@
 import { resetVehiclePose } from './vehicle-motion.js';
+import { getVehicleDamageEffects } from './vehicle-damage.js';
 /**
  * 3D height-aware collision and support height engine.
  * Pure math module independent of Three.js / WebGL so it can be shared or mirrored on the server.
@@ -780,6 +781,7 @@ export function stepSingleVehicleDynamics(car, input, dt) {
         const currentYaw = car.yaw;
         const sinY = Math.sin(currentYaw);
         const cosY = Math.cos(currentYaw);
+        const damage = getVehicleDamageEffects(car);
 
         let vLong = car.vx * sinY + car.vz * cosY;
         let vLat = car.vx * cosY - car.vz * sinY;
@@ -809,10 +811,10 @@ export function stepSingleVehicleDynamics(car, input, dt) {
         }
 
         car.isBraking = false;
-        const maxFwd = boost ? CAR_SPECS.maxSpeedBoost : CAR_SPECS.maxSpeedForward;
+        const maxFwd = (boost ? CAR_SPECS.maxSpeedBoost : CAR_SPECS.maxSpeedForward) * damage.maxSpeedFactor;
 
         // Continuous natural drag & rolling resistance opposing motion at all times
-        const drag = CAR_SPECS.dragRoll + CAR_SPECS.dragAero * vLong * vLong;
+        const drag = CAR_SPECS.dragRoll + damage.dragAdd + CAR_SPECS.dragAero * vLong * vLong;
         if (vLong > 0) {
             vLong = Math.max(0, vLong - drag * dt);
         } else if (vLong < 0) {
@@ -826,7 +828,7 @@ export function stepSingleVehicleDynamics(car, input, dt) {
                 car.isBraking = true;
             } else {
                 const efficiency = 1 - (1 - CAR_SPECS.driftDriveEfficiency) * car.tractionLoss;
-                const accel = (boost ? CAR_SPECS.accelBoost : CAR_SPECS.accelForward) * throttle * efficiency;
+                const accel = (boost ? CAR_SPECS.accelBoost : CAR_SPECS.accelForward) * throttle * efficiency * damage.engineFactor;
                 // Add propulsion only up to maxFwd without truncating existing momentum
                 if (vLong < maxFwd) {
                     vLong += Math.min(accel * dt, maxFwd - vLong);
@@ -838,9 +840,10 @@ export function stepSingleVehicleDynamics(car, input, dt) {
                 vLong = Math.max(0, vLong - CAR_SPECS.accelBrake * Math.abs(throttle) * dt);
                 car.isBraking = true;
             } else {
-                const revAccel = CAR_SPECS.accelReverse * Math.abs(throttle);
-                if (vLong > CAR_SPECS.maxSpeedReverse) {
-                    vLong -= Math.min(revAccel * dt, vLong - CAR_SPECS.maxSpeedReverse);
+                const revAccel = CAR_SPECS.accelReverse * Math.abs(throttle) * damage.engineFactor;
+                const maxRev = CAR_SPECS.maxSpeedReverse * damage.maxSpeedFactor;
+                if (vLong > maxRev) {
+                    vLong -= Math.min(revAccel * dt, vLong - maxRev);
                 }
             }
         }
@@ -876,6 +879,10 @@ export function stepSingleVehicleDynamics(car, input, dt) {
 
         const speedGain = 1.0 / (1.0 + Math.pow(speedMag / 26.0, 2));
         let targetYawRate = steer * (vLong / CAR_SPECS.wheelbase) * CAR_SPECS.steerGain * speedGain;
+        if (damage.steerPull !== 0 && Math.abs(vLong) > 0.5) {
+            // A bent body tracks crooked: the car veers to the side it is wrapped around.
+            targetYawRate += damage.steerPull * Math.min(1, Math.abs(vLong) / 10) * steerSign;
+        }
 
         // Handbrake oversteer moment: when off-throttle or braking, locking rear wheels breaks lateral traction and whips the car around
         if (handbrake && throttle <= 0 && Math.abs(steer) > 0.05 && totalSpeed > 0.4) {
@@ -1271,7 +1278,10 @@ export function resolveVehicleToVehicleCollisions(cars, dt, nowMs = defaultNowMs
                         carB,
                         impulse: J,
                         contactX,
-                        contactZ
+                        contactZ,
+                        nx,
+                        nz,
+                        relativeSpeed: -vn
                     });
                 }
             }
@@ -1318,10 +1328,12 @@ function applyStaticContactImpulse(car, contactX, contactZ, nx, nz, invMass, inv
         car.vx = (Number(car.vx) || 0) + Jt * tx * invMass;
         car.vz = (Number(car.vz) || 0) + Jt * tz * invMass;
         car.yawRate = (Number(car.yawRate) || 0) + Jt * ct * invInertia;
+        return { impulse: Jn, relativeSpeed: -vn };
     }
+    return null;
 }
 
-export function resolveVehicleWorldCollision(car, colliders, bounds = null) {
+export function resolveVehicleWorldCollision(car, colliders, bounds = null, impactEvents = null) {
     if (car.remoteDriver || car.isServerControlled || car.isPolice) return false;
     let hitAny = false;
     const rawMass = Number(car.mass);
@@ -1330,6 +1342,21 @@ export function resolveVehicleWorldCollision(car, colliders, bounds = null) {
     const invInertia = (Number.isFinite(rawInertia) && rawInertia > 50.0) ? (1 / rawInertia) : (1 / getVehicleInertia(car));
     const colliderList = Array.isArray(colliders) ? colliders : (colliders && colliders.colliders ? colliders.colliders : []);
     const circleNames = ['front', 'center', 'rear'];
+    const emitBoundsImpact = (nx, nz, contactX, contactZ) => {
+        const impact = applyStaticContactImpulse(car, contactX, contactZ, nx, nz, invMass, invInertia);
+        if (impact && Array.isArray(impactEvents)) {
+            impactEvents.push({
+                kind: 'bounds',
+                car,
+                contactX,
+                contactZ,
+                nx,
+                nz,
+                relativeSpeed: impact.relativeSpeed,
+                impulse: impact.impulse
+            });
+        }
+    };
 
     // 2-pass iterative solver with fresh circle geometry evaluated after every displacement
     for (let pass = 0; pass < 2; pass++) {
@@ -1444,7 +1471,20 @@ export function resolveVehicleWorldCollision(car, colliders, bounds = null) {
                     // Physical contact point on obstacle surface
                     const contactX = circleX - nx * circleRadius;
                     const contactZ = circleZ - nz * circleRadius;
-                    applyStaticContactImpulse(car, contactX, contactZ, nx, nz, invMass, invInertia);
+                    const impact = applyStaticContactImpulse(car, contactX, contactZ, nx, nz, invMass, invInertia);
+                    if (impact && Array.isArray(impactEvents)) {
+                        impactEvents.push({
+                            kind: 'collider',
+                            car,
+                            collider: col,
+                            contactX,
+                            contactZ,
+                            nx,
+                            nz,
+                            relativeSpeed: impact.relativeSpeed,
+                            impulse: impact.impulse
+                        });
+                    }
                 }
             }
 
@@ -1462,32 +1502,24 @@ export function resolveVehicleWorldCollision(car, colliders, bounds = null) {
                     hitAny = true;
                     const pen = minX - freshCircleX;
                     car.x += pen;
-                    const contactX = minX - circleRadius;
-                    const contactZ = freshCircleZ;
-                    applyStaticContactImpulse(car, contactX, contactZ, 1, 0, invMass, invInertia);
+                    emitBoundsImpact(1, 0, minX - circleRadius, freshCircleZ);
                 } else if (freshCircleX > maxX) {
                     hitAny = true;
                     const pen = freshCircleX - maxX;
                     car.x -= pen;
-                    const contactX = maxX + circleRadius;
-                    const contactZ = freshCircleZ;
-                    applyStaticContactImpulse(car, contactX, contactZ, -1, 0, invMass, invInertia);
+                    emitBoundsImpact(-1, 0, maxX + circleRadius, freshCircleZ);
                 }
 
                 if (freshCircleZ < minZ) {
                     hitAny = true;
                     const pen = minZ - freshCircleZ;
                     car.z += pen;
-                    const contactX = freshCircleX;
-                    const contactZ = minZ - circleRadius;
-                    applyStaticContactImpulse(car, contactX, contactZ, 0, 1, invMass, invInertia);
+                    emitBoundsImpact(0, 1, freshCircleX, minZ - circleRadius);
                 } else if (freshCircleZ > maxZ) {
                     hitAny = true;
                     const pen = freshCircleZ - maxZ;
                     car.z -= pen;
-                    const contactX = freshCircleX;
-                    const contactZ = maxZ + circleRadius;
-                    applyStaticContactImpulse(car, contactX, contactZ, 0, -1, invMass, invInertia);
+                    emitBoundsImpact(0, -1, freshCircleX, maxZ + circleRadius);
                 }
             }
         }
@@ -1528,10 +1560,12 @@ export function createVehiclePhysicsWorld(options = {}) {
                     if (events.length > 0 && iter === 0) {
                         allEvents.push(...events);
                     }
+                    const staticEvents = [];
                     for (const v of vehicles) {
                         if (v.isAwake === false && !isExternalVehicle(v)) continue;
-                        resolveVehicleWorldCollision(v, colliders, bounds);
+                        resolveVehicleWorldCollision(v, colliders, bounds, staticEvents);
                     }
+                    if (staticEvents.length > 0) allEvents.push(...staticEvents);
                 }
 
                 accumulator -= fixedDt;

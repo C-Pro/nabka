@@ -102,7 +102,7 @@ Broadcast upon successful registration:
 
 Immediately following the `join` broadcast, the server synchronizes the current world state by transmitting tracked vehicle, player, and police state directly to the newly joined client in order:
 
-1. **Tracked Vehicles**: For each vehicle that has been moved or driven in the world, the server sends a driving movement message (`mode: "driving"`, `car_id`, `x`, `y`, `z`, `yaw`, `speed`, `drift`, `lights`):
+1. **Tracked Vehicles**: For each vehicle that has been moved or driven in the world, the server sends a driving movement message (`mode: "driving"`, `car_id`, `x`, `y`, `z`, `yaw`, `speed`, `drift`, `lights`, and `dents` when the body is damaged):
    - **Parked vehicle**: `username` is empty (`""`), `speed` is `0`, and `drift` is `false`. The client updates the parked vehicle's world transform without attaching a remote driver.
    - **Occupied vehicle**: `username` contains the active driver's username.
 2. **Active Players**: For each other connected client, their last known state is transmitted:
@@ -223,6 +223,18 @@ standard player cars) are simulated authoritatively by the server and broadcast
 attempts to drive any `police_car*` ID via `mode: "driving"` are rejected with an
 `error` message (`op: "move"`).
 
+Driving messages may also carry `dents`: destruction records in car-local
+coordinates (`x` pointing right, `z` pointing forward from the car centre) produced
+by the client's collision physics. Each record is an array of 8 finite numbers
+`[x, z, r, depth, bend, poleR, nx, nz]`: dent centre (metres), influence radius
+(0.15–4.5), crush depth (0–1.2), pole-wrap bend angle in radians (-2–2), pole
+radius (`0` for non-pole impacts, 0–1) and local push normal components (-1–1).
+At most 8 records per message; the server rejects malformed or out-of-bounds
+records. Accepted records are stored on the tracked car and echoed in baselines,
+occupancy updates, parking broadcasts and snapshots, so remote clients rebuild the
+same deformation deterministically. Omitting `dents` means the car has no damage
+(older clients).
+
 Older clients ignore extra outbound fields. New clients can use arrival timestamps
 and heading-based velocity for older servers. Remove these migration fallbacks
 only with a coordinated protocol-version bump requiring the new motion fields.
@@ -242,7 +254,8 @@ Sent by clients to synchronize vehicle telemetry, visual state, and world positi
   "speed": 22.4,
   "yaw": 1.57,
   "drift": true,
-  "lights": true
+  "lights": true,
+  "dents": [[1.43, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0]]
 }
 ```
 
@@ -259,7 +272,8 @@ Sent by clients to synchronize vehicle telemetry, visual state, and world positi
   "speed": 22.4,
   "yaw": 1.57,
   "drift": true,
-  "lights": true
+  "lights": true,
+  "dents": [[1.43, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0]]
 }
 ```
 
@@ -276,6 +290,7 @@ Sent by clients to synchronize vehicle telemetry, visual state, and world positi
 | `yaw` | `float64` | Yes | Vehicle yaw angle in radians |
 | `drift` | `bool` | Yes | Whether tire smoke / drift particles should trigger |
 | `lights` | `bool` | Yes | Headlights active state |
+| `dents` | `[][]float64` | No | Car-local destruction records `[x, z, r, depth, bend, poleR, nx, nz]` (max 8). Omitted when undamaged |
 
 ---
 

@@ -1,4 +1,5 @@
 import { VehicleSnapshotBuffer, resetVehiclePose } from './vehicle-motion.js';
+import { serializeDents, deserializeDents, dentsEqual } from './vehicle-damage.js';
 import { MsgPackCodec } from './msgpack.js';
 import {
     GAME_STATE,
@@ -32,6 +33,13 @@ import { triggerCameraShake } from './camera-effects.js';
 import { consumeAbility } from './quests.js';
 import { getVladivostokDateParts } from './noon-cannon.js';
 import { PhysicsEngine, SEA_SURFACE_Y, MIN_SWIM_X, getWaterDepthAt, applyVehicleImpulse, getMinVehicleCircleGap } from './physics.js';
+
+function applyVehicleDents(car, rawDents) {
+    if (!car) return;
+    const next = deserializeDents(rawDents);
+    if (dentsEqual(car.dents, next)) return;
+    car.dents = next;
+}
 
 export function hashUsernameColor(username) {
     const palette = ['#38bdf8', '#fbbf24', '#34d399', '#f472b6', '#a78bfa', '#fb7185', '#2dd4bf'];
@@ -996,6 +1004,7 @@ export const MultiplayerClient = {
                             car.isDrifting = false;
                             car.tractionLoss = 0;
                             car.snapshotBuffer = null;
+                            applyVehicleDents(car, msg.dents);
                             resetVehiclePose(car);
                             if (car.headBeam) {
                                 car.headBeam.intensity = msg.lights ? 1.8 : 0;
@@ -1412,6 +1421,7 @@ export const MultiplayerClient = {
                         }
                         if (!car.snapshotBuffer.push(msg, now)) return;
                         car.remoteDriver = this.username;
+                        if (msg.dents !== undefined) applyVehicleDents(car, msg.dents);
                         car.netTarget = {
                             x: Number(msg.x) || 0,
                             y: (msg.y !== undefined && Number.isFinite(Number(msg.y)))
@@ -1831,6 +1841,13 @@ export const MultiplayerClient = {
                 drift: Boolean(isDrifting),
                 lights: Boolean(GAME_STATE.headlightsOn)
             };
+            const dents = serializeDents(car.dents);
+            if (dents) state.dents = dents;
+
+            const prevDentsKey = this.lastSentState && this.lastSentState.dents
+                ? JSON.stringify(this.lastSentState.dents)
+                : '';
+            const dentsKey = dents ? JSON.stringify(dents) : '';
 
             const changed = force || heartbeatDue || !this.lastSentState ||
                 this.lastSentState.mode !== 'driving' ||
@@ -1841,7 +1858,8 @@ export const MultiplayerClient = {
                 Math.abs((this.lastSentState.vz || 0) - state.vz) > 0.05 ||
                 Math.abs((this.lastSentState.yaw_rate || 0) - state.yaw_rate) > 0.01 ||
                 this.lastSentState.lights !== state.lights ||
-                this.lastSentState.drift !== state.drift;
+                this.lastSentState.drift !== state.drift ||
+                prevDentsKey !== dentsKey;
 
             if (changed) {
                 if (this.isLocalBridge) {

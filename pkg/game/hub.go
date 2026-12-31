@@ -685,6 +685,7 @@ func (h *Hub) run() {
 						Yaw:          car.Yaw,
 						Drift:        car.Drift,
 						Lights:       car.Lights,
+						Dents:        car.Dents,
 					})
 					if err == nil {
 						select {
@@ -729,6 +730,7 @@ func (h *Hub) run() {
 							Yaw:          userState.Yaw,
 							Drift:        userState.Drift,
 							Lights:       userState.Lights,
+							Dents:        h.carDentsLocked(userState.CarID),
 						})
 					} else {
 						userMsg, err = msgpack.Marshal(OutboundPedestrianMoveMsg{
@@ -1000,6 +1002,7 @@ func (h *Hub) run() {
 							Yaw:          trackedCar.Yaw,
 							Drift:        trackedCar.Drift,
 							Lights:       trackedCar.Lights,
+							Dents:        trackedCar.Dents,
 						}); err == nil {
 							select {
 							case c.sender.send <- carMsg:
@@ -1034,6 +1037,7 @@ func (h *Hub) run() {
 									Yaw:          currentCar.Yaw,
 									Drift:        currentCar.Drift,
 									Lights:       currentCar.Lights,
+									Dents:        currentCar.Dents,
 								})
 								if err == nil {
 									select {
@@ -1077,6 +1081,7 @@ func (h *Hub) run() {
 					Yaw:          c.move.Yaw,
 					Drift:        c.move.Drift,
 					Lights:       c.move.Lights,
+					Dents:        c.move.Dents,
 					Driver:       c.sender.Username,
 				}
 
@@ -1504,6 +1509,14 @@ func (h *Hub) cleanupUserStateLocked(username string) (*CarState, []OutboundPoli
 	return releasedCar, chaseMsgs
 }
 
+// carDentsLocked returns the stored destruction record for a tracked car.
+func (h *Hub) carDentsLocked(carID string) [][]float64 {
+	if car, ok := h.cars[carID]; ok && car != nil {
+		return car.Dents
+	}
+	return nil
+}
+
 // broadcastCarStateLocked publishes authoritative car state (e.g. parked) to all clients.
 func (h *Hub) broadcastCarStateLocked(car *CarState) {
 	carMsg, err := msgpack.Marshal(OutboundDrivingMoveMsg{
@@ -1523,6 +1536,7 @@ func (h *Hub) broadcastCarStateLocked(car *CarState) {
 		Yaw:          car.Yaw,
 		Drift:        car.Drift,
 		Lights:       car.Lights,
+		Dents:        car.Dents,
 	})
 	if err == nil {
 		h.broadcastData(carMsg, nil)
@@ -1616,6 +1630,7 @@ func (h *Hub) broadcastData(data []byte, exclude *Client) {
 						Yaw:          releasedCar.Yaw,
 						Drift:        releasedCar.Drift,
 						Lights:       releasedCar.Lights,
+						Dents:        releasedCar.Dents,
 					})
 				}
 

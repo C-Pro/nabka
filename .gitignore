@@ -1,6 +1,8 @@
 # Local archives & scratchpads
 screenshots/*
 !screenshots/hero.png
+!screenshots/car-destruction/
+!screenshots/car-destruction/**
 vladivostok_nabka_multiplayer_project_context.md
 nabka.tar.gz
 nabka.rar
