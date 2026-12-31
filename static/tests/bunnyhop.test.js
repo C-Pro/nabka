@@ -4,8 +4,11 @@ import {
     SPRINT_SPEED,
     AIR_MAX_WISHSPEED,
     AIR_ACCELERATE,
+    CASUAL_AIR_BOOST_ACCEL,
+    CASUAL_AIR_STEER_RATE,
     computeWishDirection,
-    applyAirAcceleration
+    applyAirAcceleration,
+    applyCasualAirAcceleration
 } from '../js/bunnyhop.js';
 import { Player } from '../js/entities.js';
 import { GAME_STATE } from '../js/state.js';
@@ -142,6 +145,44 @@ describe('Bunny hop movement helpers', () => {
         applyAirAcceleration(bad, fixedWish, WALK_SPEED, AIR_ACCELERATE, dt);
         expect(bad.x).toBe(before);
     });
+
+    test('casual boost accelerates automatically from rest and grows linearly with no cap', () => {
+        const dt = 1 / 60;
+        const velocity = { x: 0, z: 0 };
+        const wish = computeWishDirection(1, 0, 0);
+        applyCasualAirAcceleration(velocity, wish, dt, wish.magnitude);
+        expect(Math.hypot(velocity.x, velocity.z)).toBeCloseTo(CASUAL_AIR_BOOST_ACCEL * dt, 6);
+        expect(velocity.z).toBeLessThan(0);
+
+        const samples = [];
+        for (let i = 0; i < 3600; i++) {
+            applyCasualAirAcceleration(velocity, wish, dt, wish.magnitude);
+            if ((i + 1) % 600 === 0) samples.push(Math.hypot(velocity.x, velocity.z));
+        }
+        // Every 10s adds 35 m/s; no ceiling appears.
+        expect(samples[0]).toBeGreaterThan(30);
+        expect(samples[5]).toBeGreaterThan(samples[0] * 5);
+    });
+
+    test('casual boost turns velocity toward the held direction at a bounded rate', () => {
+        const dt = 1 / 60;
+        const velocity = { x: 0, z: -10 };
+        const east = computeWishDirection(0, 1, 0);
+        const speedBefore = Math.hypot(velocity.x, velocity.z);
+        applyCasualAirAcceleration(velocity, east, dt, 1);
+        expect(velocity.x).toBeGreaterThan(0);
+        expect(velocity.z).toBeLessThan(0);
+        const angleTurned = Math.atan2(velocity.x, -velocity.z);
+        expect(angleTurned).toBeCloseTo(CASUAL_AIR_STEER_RATE * dt, 6);
+        expect(Math.hypot(velocity.x, velocity.z)).toBeCloseTo(speedBefore + CASUAL_AIR_BOOST_ACCEL * dt, 6);
+
+        // After a second of holding sideways, velocity has aligned with the input and keeps speeding up.
+        for (let i = 0; i < 59; i++) {
+            applyCasualAirAcceleration(velocity, east, dt, 1);
+        }
+        expect(velocity.x).toBeGreaterThan(13);
+        expect(Math.abs(velocity.z)).toBeLessThan(0.5);
+    });
 });
 
 describe('Player bunny hop integration', () => {
@@ -236,6 +277,26 @@ describe('Player bunny hop integration', () => {
             }
             const finalSpeed = Math.hypot(Player.velocity.x, Player.velocity.z);
             expect(finalSpeed).toBeGreaterThan(SPRINT_SPEED);
+        } finally {
+            cleanup();
+        }
+    });
+
+    test('holding Space + W auto-accelerates in air without turning the camera', () => {
+        const cleanup = setupPlayerForUpdate({ x: 50, y: 1000, z: 0 }, { x: 0, y: 0, z: -WALK_SPEED });
+        try {
+            Player.isGrounded = false;
+            GAME_STATE.keys.space = true;
+            GAME_STATE.keys.w = true;
+            for (let i = 0; i < 180; i++) {
+                Player.update(1 / 60, new Map());
+            }
+            const speed = Math.hypot(Player.velocity.x, Player.velocity.z);
+            expect(speed).toBeGreaterThan(WALK_SPEED + 9.5);
+            const dirX = Player.velocity.x / speed;
+            const dirZ = Player.velocity.z / speed;
+            expect(dirX).toBeLessThan(0.01);
+            expect(dirZ).toBeCloseTo(-1, 2);
         } finally {
             cleanup();
         }

@@ -7,7 +7,7 @@ import { SoundManager, computePoliceSirenAcoustics } from './audio.js';
 import { World } from './world.js';
 import { completePOI, triggerPlayerSpeech, showToast, closeNpcDialogue, dismissInteractionPrompt, showLocalLabels, hideLocalLabels, LOCAL_LABEL_EXIT_VEHICLE_DURATION_MS, updatePolicePursuitBanner } from './ui.js';
 import { ModelLoader, ModelBuilders } from './models.js';
-import { WALK_SPEED, SPRINT_SPEED, JUMP_SPEED, GRAVITY, AIR_MAX_WISHSPEED, AIR_ACCELERATE, GROUND_FRICTION_FACTOR, computeWishDirection, applyAirAcceleration } from './bunnyhop.js';
+import { WALK_SPEED, SPRINT_SPEED, JUMP_SPEED, GRAVITY, AIR_MAX_WISHSPEED, AIR_ACCELERATE, GROUND_FRICTION_FACTOR, computeWishDirection, applyAirAcceleration, applyCasualAirAcceleration } from './bunnyhop.js';
 
 export const Player = {
     group: null,
@@ -129,7 +129,13 @@ export const Player = {
         if (airborne) {
             if (isMoving) {
                 this.emoteTimer = 0;
-                applyAirAcceleration(this.velocity, wish, AIR_MAX_WISHSPEED * wish.magnitude, AIR_ACCELERATE, dt);
+                if (GAME_STATE.keys.space) {
+                    // Casual bunny hop: Space held + any direction self-accelerates
+                    // and slowly steers toward the input, no mouse strafing needed.
+                    applyCasualAirAcceleration(this.velocity, wish, dt, wish.magnitude);
+                } else {
+                    applyAirAcceleration(this.velocity, wish, AIR_MAX_WISHSPEED * wish.magnitude, AIR_ACCELERATE, dt);
+                }
 
                 const targetAngle = Math.atan2(wish.x, wish.z);
                 let diff = targetAngle - this.rotationY;
