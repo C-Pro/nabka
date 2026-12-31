@@ -2180,3 +2180,458 @@ export function clearPoliceEntities() {
     resetPoliceState(GAME_STATE);
 }
 
+// ---------------------------------------------------------------------------
+// Telegram Arena crowd renderer (Dynamo Stadium)
+// ---------------------------------------------------------------------------
+
+export const arenaRenderState = new Map();
+
+const ARENA_SPEECH_DEFAULT_MS = 7000;
+const ARENA_SPEECH_MISS_MS = 2000;
+const ARENA_FX_DURATIONS_MS = { muzzle: 160, misfire: 600 };
+
+function arenaNowMs() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+}
+
+function setArenaSpeechClass(speechBubble, prominent) {
+    if (!speechBubble) return;
+    speechBubble.className = prominent
+        ? 'mt-1 bg-amber-400 text-slate-950 font-black uppercase text-xs px-2.5 py-1 rounded-lg shadow-md max-w-[240px] text-center break-words'
+        : 'mt-1 bg-white text-slate-900 font-bold text-xs px-2.5 py-1 rounded-lg shadow-md max-w-[220px] text-center break-words';
+}
+
+function disposeArenaEntity(entity) {
+    if (!entity) return;
+    if (entity.activeFx && entity.group && typeof entity.group.remove === 'function') {
+        entity.group.remove(entity.activeFx);
+        disposeMeshResources(entity.activeFx);
+        entity.activeFx = null;
+    }
+    if (entity.group && World.scene && typeof World.scene.remove === 'function') {
+        World.scene.remove(entity.group);
+    }
+    disposeMeshResources(entity.group);
+    if (entity.tagWrapper && typeof entity.tagWrapper.remove === 'function') {
+        entity.tagWrapper.remove();
+    }
+    entity.tagWrapper = null;
+    entity.speechBubble = null;
+}
+
+function disposeMeshResources(root) {
+    if (!root || typeof root.traverse !== 'function') return;
+    root.traverse(child => {
+        if (child.geometry && typeof child.geometry.dispose === 'function') {
+            child.geometry.dispose();
+        }
+        if (child.material) {
+            const mats = Array.isArray(child.material) ? child.material : [child.material];
+            for (const mat of mats) {
+                if (mat && mat.map && typeof mat.map.dispose === 'function') mat.map.dispose();
+                if (mat && typeof mat.dispose === 'function') mat.dispose();
+            }
+        }
+    });
+}
+
+function createArenaEntity(member) {
+    const accentHex = member.accent_hex || '#38bdf8';
+    const accentColorInt = parseInt(String(accentHex).replace('#', ''), 16) || 0x38bdf8;
+    const displayName = member.display_name || member.id;
+
+    let group = null;
+    let riderRig = null;
+    let head = null;
+    let leftArm = null;
+    let rightArm = null;
+    let leftLeg = null;
+    let rightLeg = null;
+    let mustacheMesh = null;
+    let revolverMesh = null;
+    let horseMesh = null;
+    let frontLeftLeg = null;
+    let frontRightLeg = null;
+    let backLeftLeg = null;
+    let backRightLeg = null;
+
+    if (typeof THREE !== 'undefined' && World.scene) {
+        group = ModelLoader.instantiate('models/player.glb', () => ModelBuilders.player(displayName, accentHex));
+        group.position.set(member.x || 0, member.y || 0, member.z || 0);
+        group.rotation.order = 'YXZ';
+        group.rotation.y = member.yaw || 0;
+
+        const shirtTex = TextureFactory.createCustomShirtTexture(displayName, accentHex);
+        const torso = group.getObjectByName ? group.getObjectByName('torso') : null;
+        if (torso && torso.material) {
+            if (torso.material.map && torso.material.map.flipY === false) {
+                shirtTex.flipY = false;
+            }
+            torso.material = torso.material.clone();
+            torso.material.map = shirtTex;
+            torso.material.needsUpdate = true;
+        }
+        ['capCrown', 'capVisor', 'leftLeg_shoe', 'rightLeg_shoe'].forEach(nodeName => {
+            const n = group.getObjectByName ? group.getObjectByName(nodeName) : null;
+            if (n && n.material) {
+                n.material = n.material.clone();
+                n.material.color.setHex(accentColorInt);
+            }
+        });
+
+        head = (group.getObjectByName && group.getObjectByName('head')) || new THREE.Group();
+        leftArm = (group.getObjectByName && group.getObjectByName('leftArm')) || new THREE.Group();
+        rightArm = (group.getObjectByName && group.getObjectByName('rightArm')) || new THREE.Group();
+        leftLeg = (group.getObjectByName && group.getObjectByName('leftLeg')) || new THREE.Group();
+        rightLeg = (group.getObjectByName && group.getObjectByName('rightLeg')) || new THREE.Group();
+
+        riderRig = new THREE.Group();
+        riderRig.name = 'arena_rider_rig';
+        [head, leftArm, rightArm, leftLeg, rightLeg].forEach(part => {
+            if (part && part.parent === group && typeof group.remove === 'function') {
+                group.remove(part);
+            }
+            if (part && typeof riderRig.add === 'function') {
+                riderRig.add(part);
+            }
+        });
+        const torsoNode = group.getObjectByName ? group.getObjectByName('torso') : null;
+        if (torsoNode && torsoNode.parent === group && typeof group.remove === 'function') {
+            group.remove(torsoNode);
+        }
+        if (torsoNode && typeof riderRig.add === 'function') {
+            riderRig.add(torsoNode);
+        }
+        group.add(riderRig);
+
+        mustacheMesh = ModelBuilders.mustache();
+        mustacheMesh.name = 'arena_mustache';
+        mustacheMesh.position.set(0, -0.09, 0.29);
+        mustacheMesh.visible = false;
+        if (typeof head.add === 'function') head.add(mustacheMesh);
+
+        revolverMesh = ModelBuilders.revolver();
+        revolverMesh.name = 'arena_revolver';
+        revolverMesh.position.set(0, -0.92, 0.06);
+        revolverMesh.visible = false;
+        if (typeof rightArm.add === 'function') rightArm.add(revolverMesh);
+
+        horseMesh = ModelBuilders.horse();
+        horseMesh.name = 'arena_horse';
+        horseMesh.visible = false;
+        group.add(horseMesh);
+
+        frontLeftLeg = horseMesh.getObjectByName ? horseMesh.getObjectByName('frontLeftLeg') : null;
+        frontRightLeg = horseMesh.getObjectByName ? horseMesh.getObjectByName('frontRightLeg') : null;
+        backLeftLeg = horseMesh.getObjectByName ? horseMesh.getObjectByName('backLeftLeg') : null;
+        backRightLeg = horseMesh.getObjectByName ? horseMesh.getObjectByName('backRightLeg') : null;
+
+        World.scene.add(group);
+    } else {
+        // Headless stub
+        const rot = () => ({ x: 0, y: 0, z: 0 });
+        head = { rotation: rot() };
+        leftArm = { rotation: rot() };
+        rightArm = { rotation: rot() };
+        leftLeg = { rotation: rot() };
+        rightLeg = { rotation: rot() };
+        mustacheMesh = { visible: false };
+        revolverMesh = { visible: false };
+        horseMesh = { visible: false };
+        frontLeftLeg = { rotation: rot() };
+        frontRightLeg = { rotation: rot() };
+        backLeftLeg = { rotation: rot() };
+        backRightLeg = { rotation: rot() };
+        riderRig = {
+            position: { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; } },
+            rotation: rot()
+        };
+        group = {
+            visible: true,
+            position: {
+                x: member.x || 0, y: member.y || 0, z: member.z || 0,
+                set(x, y, z) { this.x = x; this.y = y; this.z = z; }
+            },
+            rotation: rot()
+        };
+    }
+
+    let tagWrapper = null;
+    let speechBubble = null;
+    let nameSpan = null;
+    let badgeDot = null;
+
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        const labelsContainer = document.getElementById('remote-players-labels-container');
+        tagWrapper = document.createElement('div');
+        tagWrapper.className = 'absolute top-0 left-0 -translate-x-1/2 -translate-y-full transition-opacity duration-150 flex flex-col items-center';
+
+        const badge = document.createElement('div');
+        badge.className = 'bg-slate-950/85 border border-cyan-400/60 px-2 py-0.5 rounded-full shadow-lg flex items-center gap-1.5 whitespace-nowrap';
+        badgeDot = document.createElement('span');
+        badgeDot.className = 'w-2 h-2 rounded-full bg-cyan-400';
+        nameSpan = document.createElement('span');
+        nameSpan.className = 'font-mono-code font-bold text-xs text-white tracking-tight';
+        nameSpan.textContent = member.username ? '@' + member.username : displayName;
+        badge.appendChild(badgeDot);
+        badge.appendChild(nameSpan);
+
+        speechBubble = document.createElement('div');
+        setArenaSpeechClass(speechBubble, false);
+        speechBubble.classList.add('hidden');
+
+        tagWrapper.appendChild(badge);
+        tagWrapper.appendChild(speechBubble);
+        if (labelsContainer) labelsContainer.appendChild(tagWrapper);
+    }
+
+    return {
+        id: member.id,
+        group,
+        riderRig,
+        head,
+        leftArm,
+        rightArm,
+        leftLeg,
+        rightLeg,
+        mustacheMesh,
+        revolverMesh,
+        horseMesh,
+        frontLeftLeg,
+        frontRightLeg,
+        backLeftLeg,
+        backRightLeg,
+        tagWrapper,
+        speechBubble,
+        nameSpan,
+        badgeDot,
+        displayName,
+        lastSpeechSeq: -1,
+        lastSpeechText: '',
+        speechUntil: 0,
+        speechProminent: false,
+        lastPose: '',
+        renderPosition: { x: member.x || 0, y: member.y || 0, z: member.z || 0 },
+        activeFx: null,
+        activeFxUntil: 0,
+        activeFxKind: ''
+    };
+}
+
+export function triggerArenaFX(memberId, kind) {
+    const entity = arenaRenderState.get(String(memberId));
+    if (!entity) return;
+    const duration = ARENA_FX_DURATIONS_MS[kind] || 200;
+    const now = arenaNowMs();
+
+    if (entity.activeFx && entity.group && typeof entity.group.remove === 'function') {
+        entity.group.remove(entity.activeFx);
+        disposeMeshResources(entity.activeFx);
+        entity.activeFx = null;
+    }
+
+    if (typeof THREE === 'undefined' || !entity.group) {
+        entity.activeFxKind = kind;
+        entity.activeFxUntil = now + duration;
+        return;
+    }
+
+    let mesh = null;
+    if (kind === 'muzzle') {
+        mesh = new THREE.Mesh(
+            new THREE.SphereGeometry(0.20, 6, 5),
+            new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.95 })
+        );
+        mesh.position.set(0, 1.95, 1.05);
+        mesh.scale.set(1.2, 0.9, 1.8);
+    } else {
+        mesh = new THREE.Mesh(
+            new THREE.SphereGeometry(0.16, 8, 6),
+            new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.65 })
+        );
+        mesh.position.set(0, 1.9, 0.92);
+    }
+    mesh.name = `arena_fx_${kind}`;
+    if (typeof entity.group.add === 'function') {
+        entity.group.add(mesh);
+    }
+    entity.activeFx = mesh;
+    entity.activeFxUntil = now + duration;
+    entity.activeFxKind = kind;
+}
+
+export function updateArenaEntities(dt = 0, elapsed = 0) {
+    const members = GAME_STATE.arenaMembers;
+    if (!(members instanceof Map)) return;
+    const now = arenaNowMs();
+
+    // Dispose entities whose members left.
+    for (const id of Array.from(arenaRenderState.keys())) {
+        if (!members.has(id)) {
+            const ent = arenaRenderState.get(id);
+            arenaRenderState.delete(id);
+            disposeArenaEntity(ent);
+        }
+    }
+
+    for (const member of members.values()) {
+        if (!member || !member.id) continue;
+        let entity = arenaRenderState.get(member.id);
+        if (!entity) {
+            entity = createArenaEntity(member);
+            arenaRenderState.set(member.id, entity);
+        }
+
+        // Update label text safely via textContent.
+        const labelText = member.username ? '@' + member.username : (member.display_name || member.id);
+        if (entity.nameSpan && entity.nameSpan.textContent !== labelText) {
+            entity.nameSpan.textContent = labelText;
+        }
+
+        const pose = member.pose || 'stand';
+        const speech = String(member.speech || '');
+        const speechSeq = Number(member.speech_seq) || 0;
+
+        if (speechSeq !== entity.lastSpeechSeq) {
+            entity.lastSpeechSeq = speechSeq;
+            if (!speech) {
+                entity.speechUntil = 0;
+                if (entity.speechBubble) {
+                    entity.speechBubble.classList.add('hidden');
+                    entity.speechBubble.textContent = '';
+                }
+            } else if (entity.speechBubble) {
+                entity.speechBubble.textContent = speech;
+                const prominent = pose === 'ride';
+                setArenaSpeechClass(entity.speechBubble, prominent);
+                entity.speechBubble.classList.remove('hidden');
+                entity.speechProminent = prominent;
+                if (prominent) {
+                    // Rider shout stays visible for the entire exit ride.
+                    entity.speechUntil = Number.POSITIVE_INFINITY;
+                } else if (speech.startsWith('Щёлк')) {
+                    entity.speechUntil = now + ARENA_SPEECH_MISS_MS;
+                } else {
+                    entity.speechUntil = now + ARENA_SPEECH_DEFAULT_MS;
+                }
+            }
+        } else if (entity.speechBubble && !entity.speechBubble.classList.contains('hidden') && pose !== 'ride' && now >= entity.speechUntil) {
+            entity.speechBubble.classList.add('hidden');
+        }
+
+        // Smoothly interpolate render position; snap on teleports (> 4 units).
+        const targetX = Number(member.x) || 0;
+        const targetY = Number(member.y) || 0;
+        const targetZ = Number(member.z) || 0;
+        const dx = targetX - entity.renderPosition.x;
+        const dy = targetY - entity.renderPosition.y;
+        const dz = targetZ - entity.renderPosition.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 4.0) {
+            entity.renderPosition.x = targetX;
+            entity.renderPosition.y = targetY;
+            entity.renderPosition.z = targetZ;
+        } else {
+            const alpha = Math.min(1, dt * 8);
+            entity.renderPosition.x += dx * alpha;
+            entity.renderPosition.y += dy * alpha;
+            entity.renderPosition.z += dz * alpha;
+        }
+        if (entity.group && entity.group.position) {
+            entity.group.position.set(entity.renderPosition.x, entity.renderPosition.y, entity.renderPosition.z);
+        }
+        if (entity.group && entity.group.rotation) {
+            entity.group.rotation.y = Number(member.yaw) || 0;
+        }
+
+        // Pose animation.
+        const rig = entity.riderRig;
+        const rigY = rig && rig.position ? rig.position : null;
+        const setLimb = (limb, x, z = 0) => {
+            if (limb && limb.rotation) {
+                limb.rotation.x = x;
+                limb.rotation.z = z;
+            }
+        };
+        if (entity.group && entity.group.rotation) {
+            entity.group.rotation.z = 0;
+        }
+        if (rig && rig.rotation) {
+            rig.rotation.z = 0;
+        }
+
+        entity.mustacheMesh && (entity.mustacheMesh.visible = Boolean(member.mustache));
+        entity.revolverMesh && (entity.revolverMesh.visible = pose === 'duel');
+        entity.horseMesh && (entity.horseMesh.visible = pose === 'ride');
+
+        if (pose === 'sit') {
+            if (rigY) rigY.y = -0.42;
+            setLimb(entity.leftLeg, -1.45);
+            setLimb(entity.rightLeg, -1.45);
+            if (speech) {
+                const typing = Math.sin(elapsed * 12) * 0.18;
+                setLimb(entity.leftArm, -0.65 + typing);
+                setLimb(entity.rightArm, -0.65 - typing);
+            } else {
+                setLimb(entity.leftArm, 0);
+                setLimb(entity.rightArm, 0);
+            }
+        } else if (pose === 'stand') {
+            if (rigY) rigY.y = 0;
+            if (rig && rig.rotation) rig.rotation.z = Math.sin(elapsed * 1.6) * 0.025;
+            setLimb(entity.leftLeg, 0);
+            setLimb(entity.rightLeg, 0);
+            setLimb(entity.leftArm, Math.sin(elapsed * 1.6) * 0.04);
+            setLimb(entity.rightArm, -Math.sin(elapsed * 1.6) * 0.04);
+        } else if (pose === 'duel') {
+            if (rigY) rigY.y = 0;
+            setLimb(entity.leftLeg, 0);
+            setLimb(entity.rightLeg, 0);
+            setLimb(entity.leftArm, 0);
+            setLimb(entity.rightArm, -1.45);
+        } else if (pose === 'ride') {
+            const bob = Math.abs(Math.sin(elapsed * 16)) * 0.08;
+            if (rigY) rigY.y = 1.05 + bob;
+            setLimb(entity.leftLeg, -0.7, 0.45);
+            setLimb(entity.rightLeg, -0.7, -0.45);
+            setLimb(entity.leftArm, -0.75);
+            setLimb(entity.rightArm, -0.75);
+            const gallop = Math.sin(elapsed * 16) * 0.65;
+            if (entity.frontLeftLeg?.rotation) entity.frontLeftLeg.rotation.x = gallop;
+            if (entity.frontRightLeg?.rotation) entity.frontRightLeg.rotation.x = -gallop;
+            if (entity.backLeftLeg?.rotation) entity.backLeftLeg.rotation.x = -gallop;
+            if (entity.backRightLeg?.rotation) entity.backRightLeg.rotation.x = gallop;
+        } else {
+            if (rigY) rigY.y = 0;
+            setLimb(entity.leftLeg, 0);
+            setLimb(entity.rightLeg, 0);
+            setLimb(entity.leftArm, 0);
+            setLimb(entity.rightArm, 0);
+        }
+        entity.lastPose = pose;
+
+        // Active FX lifetime (also handles headless stub expiry).
+        if (entity.activeFxUntil > 0 && now >= entity.activeFxUntil) {
+            if (entity.activeFx && entity.group && typeof entity.group.remove === 'function') {
+                entity.group.remove(entity.activeFx);
+                disposeMeshResources(entity.activeFx);
+            }
+            entity.activeFx = null;
+            entity.activeFxUntil = 0;
+            entity.activeFxKind = '';
+        } else if (entity.activeFx && entity.activeFx.material) {
+            const age = 1 - ((entity.activeFxUntil - now) / (ARENA_FX_DURATIONS_MS[entity.activeFxKind] || 200));
+            if (entity.activeFxKind === 'misfire') {
+                if (typeof entity.activeFx.scale?.setScalar === 'function') {
+                    entity.activeFx.scale.setScalar(0.8 + Math.max(0, age) * 1.6);
+                }
+                entity.activeFx.material.opacity = Math.max(0, 0.65 * (1 - Math.max(0, age)));
+            } else if (entity.activeFxKind === 'muzzle') {
+                entity.activeFx.material.opacity = Math.max(0, 0.95 * (1 - Math.max(0, age) * 0.7));
+            }
+        }
+    }
+}
+

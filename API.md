@@ -109,7 +109,8 @@ Immediately following the `join` broadcast, the server synchronizes the current 
    - **Pedestrian**: Outbound pedestrian movement message (`mode: "pedestrian"`, `anim`, `vx`, `vz`, `yaw`, etc.).
    - **Driving**: Outbound driving movement message (`mode: "driving"`, `car_id`, etc.).
 3. **Police World State**: A `police_state` snapshot containing current `foot_cops` and `police_cars` positions, velocities, states, and siren/light states.
-4. **Active Police Encounter (Reconnect / `4408` replacement)**: If the reconnecting player has an unresolved `police_encounter_start`, the server re-sends it immediately after `police_state`.
+4. **Telegram Arena State**: If any Telegram chatters or a duel are active, an `arena_state` baseline snapshot of the stadium crowd and duel is sent right after `police_state`.
+5. **Active Police Encounter (Reconnect / `4408` replacement)**: If the reconnecting player has an unresolved `police_encounter_start`, the server re-sends it immediately after the arena baseline.
 
 Vehicles that have not been moved remain at their default client-side spawn positions.
 
@@ -586,7 +587,95 @@ Broadcast when a 3-circle heavy rigid-body collision (`4200 kg` police car vs `1
 ```
 
 #### Server-Reserved Message Types
-Clients are strictly prohibited from sending server-originated message types. Sending any of `join`, `leave`, `cannon_shot`, `balance_update`, `police_state`, `police_encounter_start`, `police_encounter_result`, `police_fine_stop`, `police_chase`, or `vehicle_impulse` from a client returns `type: "error"` containing `"server reserved"` without mutating world state.
+Clients are strictly prohibited from sending server-originated message types. Sending any of `join`, `leave`, `cannon_shot`, `balance_update`, `police_state`, `police_encounter_start`, `police_encounter_result`, `police_fine_stop`, `police_chase`, `vehicle_impulse`, `arena_state`, or `arena_event` from a client returns `type: "error"` containing `"server reserved"` without mutating world state.
+
+#### Telegram Arena (`arena_state`, `arena_event`, Server -> Clients)
+
+When the server is configured with Telegram (`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`), active Telegram group chatters appear as up to 24 spectator characters at **Стадион «Динамо»** and `/roll` outcomes trigger a duel on the center pitch. `arena_state` is broadcast on every change and at `10 Hz` while a duel or horse ride is active (silent when idle), and delivered as a baseline on `join`. Both message types are server-reserved.
+
+```json
+{
+  "type": "arena_state",
+  "sequence": 12,
+  "sample_time_ms": 5400.5,
+  "members": [
+    {
+      "id": "tg_42",
+      "display_name": "Alice Ivanov",
+      "username": "alice_ivanov",
+      "accent_hex": "#38bdf8",
+      "x": 149.31,
+      "y": 0,
+      "z": -4.5,
+      "yaw": 1.57,
+      "pose": "sit",
+      "slot_index": 0,
+      "mustache": false,
+      "on_horse": false,
+      "speech": "Привет с набережной!",
+      "speech_seq": 3,
+      "is_dummy": false
+    }
+  ],
+  "duel": {
+    "duel_id": 1,
+    "phase": "standoff",
+    "shooter_id": "tg_42",
+    "opponent_id": "tg_77",
+    "phase_elapsed_sec": 0.4,
+    "barrel": "🔘⚪️⚪️⚪️⚪️⚪️⚪️",
+    "mute_hours": 0,
+    "shout_text": ""
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `sequence` | `uint64` | Monotonic arena state sequence; clients ignore stale or duplicate snapshots |
+| `sample_time_ms` | `float64` | Server world time in milliseconds |
+| `members` | `[]ArenaMemberState` | Always encoded as an array (never `null`), sorted by `slot_index` with synthetic dummy opponents last |
+| `members[].id` | `string` | Stable member identifier (`tg_<user_id>` or deterministic hash fallback) |
+| `members[].display_name` | `string` | Sanitized display name (control characters stripped, trimmed) |
+| `members[].username` | `string` | *(Optional)* Telegram @username without `@` |
+| `members[].accent_hex` | `string` | Deterministic accent color from the member name |
+| `members[].x, y, z` | `float64` | Authoritative world position |
+| `members[].yaw` | `float64` | Facing yaw in radians |
+| `members[].pose` | `string` | `"sit" \| "stand" \| "duel" \| "ride"` |
+| `members[].slot_index` | `int` | Spectator slot index `0..23` (dummy uses `-1`) |
+| `members[].mustache` | `bool` | Whether a banned rider sports the handlebar mustache |
+| `members[].on_horse` | `bool` | Whether the member is mounted on the exit horse |
+| `members[].speech` | `string` | *(Optional)* Current speech bubble text (sanitized, up to 120 runes) |
+| `members[].speech_seq` | `uint64` | Increments whenever `speech` changes |
+| `members[].is_dummy` | `bool` | True for the synthetic opponent `"Секундант"` |
+| `duel` | `ArenaDuelState` | *(Optional)* Active duel state; omitted when no duel is active |
+| `duel.phase` | `string` | `"standoff"` (1.4 s aim pause) → `"miss"` (1.8 s misfire) or `"ban"` (gunshot, mustache, horse exit) |
+| `duel.barrel` | `string` | *(Optional)* Barrel cylinder emojis reported by `vldc-bot` |
+| `duel.mute_hours` | `int` | *(Optional)* Ban duration in hours |
+| `duel.shout_text` | `string` | *(Optional)* Rider shout text (`"ХУЙ ВРАГАМ КУБАНИ"`) during a ban ride |
+
+```json
+{
+  "type": "arena_event",
+  "event": "duel_ban",
+  "member_id": "tg_42",
+  "display_name": "Alice Ivanov",
+  "text": "ХУЙ ВРАГАМ КУБАНИ",
+  "opponent_id": "tg_77",
+  "barrel": "",
+  "mute_hours": 16,
+  "sequence": 13
+}
+```
+
+- `event`: `"chat" | "duel_start" | "duel_miss" | "duel_ban" | "horse_exit"`.
+- `member_id` / `display_name`: Event subject (chat author, duel shooter, or exiting rider).
+- `text`: *(Optional)* Sanitized chat text, misfire bubble text, or rider shout.
+- `opponent_id`: *(Optional)* Duel opponent member ID on `duel_start`, `duel_miss`, and `duel_ban`.
+- `barrel`: *(Optional)* Barrel cylinder emojis on `duel_miss`.
+- `mute_hours`: *(Optional)* Ban duration on `duel_ban` / `horse_exit`.
+- `sequence`: Monotonic arena state sequence matching the accompanying `arena_state`.
+- Clients must render all names, chat text, and speech with `textContent` (never `innerHTML`).
 
 #### Non-Driveable Police Vehicles
 Police car IDs (`police_car_*`) are excluded from `world_map.json` `vehicles[]` and `Hub.allowedCars`. Any client `move` (`mode: "driving"`) targeting `police_car*` is rejected with `type: "error"` (`op: "move"`, `"cannot drive police vehicle"`).

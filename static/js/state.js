@@ -135,6 +135,9 @@ export function createGameState(overrides = {}) {
         activePoliceChase: null,
         vehicleBans: overrides.vehicleBans || new Map(),
         policeFineSequence: overrides.policeFineSequence || null,
+        arenaMembers: overrides.arenaMembers || new Map(),
+        arenaDuel: overrides.arenaDuel || null,
+        arenaStateSequence: -1,
         ...overrides
     };
 }
@@ -779,5 +782,121 @@ export function resetPoliceState(state = GAME_STATE) {
     state.activePoliceEncounter = null;
     state.activePoliceChase = null;
     endPoliceFineSequenceState(state);
+}
+
+/**
+ * Pure, DOM/Three.js-free Telegram arena state helpers.
+ */
+export function applyArenaStateSnapshot(state, msg) {
+    if (!state || !msg || typeof msg !== 'object') {
+        return { applied: false, reason: 'INVALID_MESSAGE', addedIds: [], removedIds: [], speechUpdates: [] };
+    }
+    const hasSeq = msg.sequence !== undefined && msg.sequence !== null;
+    const seq = hasSeq ? Number(msg.sequence) : NaN;
+    if (hasSeq && (!Number.isFinite(seq) || (Number.isFinite(state.arenaStateSequence) && state.arenaStateSequence >= 0 && seq <= state.arenaStateSequence))) {
+        return { applied: false, reason: 'STALE_SEQUENCE', addedIds: [], removedIds: [], speechUpdates: [] };
+    }
+    if (Number.isFinite(seq)) {
+        state.arenaStateSequence = seq;
+    }
+    if (!(state.arenaMembers instanceof Map)) {
+        state.arenaMembers = new Map();
+    }
+
+    const addedIds = [];
+    const removedIds = [];
+    const speechUpdates = [];
+    const seenIds = new Set();
+
+    if (Array.isArray(msg.members)) {
+        for (const raw of msg.members) {
+            if (!raw || !raw.id) continue;
+            const id = String(raw.id);
+            seenIds.add(id);
+            const existing = state.arenaMembers.get(id);
+            const isNew = !existing;
+            const member = existing || {};
+            const prevSpeechSeq = Number(member.speech_seq) || 0;
+            const prevSpeech = String(member.speech || '');
+
+            const speech = raw.speech === undefined || raw.speech === null ? '' : String(raw.speech);
+            const speechSeq = Number(raw.speech_seq) || 0;
+            Object.assign(member, {
+                id,
+                display_name: String(raw.display_name || member.display_name || id),
+                username: String(raw.username || member.username || ''),
+                accent_hex: String(raw.accent_hex || member.accent_hex || '#38bdf8'),
+                x: Number(raw.x) || 0,
+                y: Number(raw.y) || 0,
+                z: Number(raw.z) || 0,
+                yaw: Number(raw.yaw) || 0,
+                pose: String(raw.pose || 'stand'),
+                slot_index: Number.isFinite(Number(raw.slot_index)) ? Number(raw.slot_index) : 0,
+                mustache: Boolean(raw.mustache),
+                on_horse: Boolean(raw.on_horse),
+                speech,
+                speech_seq: speechSeq,
+                is_dummy: Boolean(raw.is_dummy)
+            });
+            state.arenaMembers.set(id, member);
+            if (isNew) {
+                addedIds.push(id);
+            }
+            if ((speechSeq > prevSpeechSeq || speech !== prevSpeech) && speech) {
+                speechUpdates.push({
+                    id,
+                    member,
+                    speech,
+                    speechSeq,
+                    pose: member.pose
+                });
+            }
+        }
+    }
+
+    for (const id of Array.from(state.arenaMembers.keys())) {
+        if (!seenIds.has(id)) {
+            removedIds.push(id);
+            state.arenaMembers.delete(id);
+        }
+    }
+
+    if (msg.duel && typeof msg.duel === 'object') {
+        state.arenaDuel = {
+            duel_id: Number(msg.duel.duel_id) || 0,
+            phase: String(msg.duel.phase || 'standoff'),
+            shooter_id: String(msg.duel.shooter_id || ''),
+            opponent_id: String(msg.duel.opponent_id || ''),
+            phase_elapsed_sec: Number(msg.duel.phase_elapsed_sec) || 0,
+            barrel: String(msg.duel.barrel || ''),
+            mute_hours: Number(msg.duel.mute_hours) || 0,
+            shout_text: String(msg.duel.shout_text || '')
+        };
+    } else {
+        state.arenaDuel = null;
+    }
+
+    return {
+        applied: true,
+        sequence: state.arenaStateSequence,
+        addedIds,
+        removedIds,
+        speechUpdates
+    };
+}
+
+export function applyArenaEvent(state, msg) {
+    if (!state || !msg || typeof msg !== 'object') {
+        return null;
+    }
+    return {
+        event: String(msg.event || ''),
+        memberId: String(msg.member_id || ''),
+        displayName: String(msg.display_name || ''),
+        text: String(msg.text || ''),
+        opponentId: String(msg.opponent_id || ''),
+        barrel: String(msg.barrel || ''),
+        muteHours: Number(msg.mute_hours) || 0
+    };
 }
 

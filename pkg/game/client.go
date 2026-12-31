@@ -295,7 +295,8 @@ func (c *Client) ReadPump() {
 			c.sendDirect(errMsg)
 
 		case TypeBalanceUpdate, TypePoliceState, TypePoliceEncounterStart,
-			TypePoliceEncounterResult, TypePoliceChase, TypePoliceFineStop, TypeVehicleImpulse:
+			TypePoliceEncounterResult, TypePoliceChase, TypePoliceFineStop,
+			TypeVehicleImpulse, TypeArenaState, TypeArenaEvent:
 			errMsg, _ := MarshalMsgPack(OutboundErrorMsg{
 				Type:    TypeError,
 				Message: env.Type + " message type is server reserved",

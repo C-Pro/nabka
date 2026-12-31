@@ -11,12 +11,14 @@ import {
     applyPoliceChaseEvent,
     startPoliceFineSequenceState,
     endPoliceFineSequenceState,
+    applyArenaStateSnapshot,
+    applyArenaEvent,
     resetPoliceState
 } from './state.js';
 import { SoundManager } from './audio.js';
 import { TextureFactory } from './textures.js';
 import { World } from './world.js';
-import { Player, toggleVehicleDrive, revalidatePlayerSpawn, replicatePoliceState, clearPoliceEntities } from './entities.js';
+import { Player, toggleVehicleDrive, revalidatePlayerSpawn, replicatePoliceState, clearPoliceEntities, triggerArenaFX } from './entities.js';
 import {
     showToast,
     triggerPlayerSpeech,
@@ -233,6 +235,15 @@ export const MultiplayerClient = {
         if (lTag) lTag.textContent = '@' + effectiveName;
         if (helpUser) helpUser.textContent = '@' + effectiveName;
 
+        const persistUsername = (name) => {
+            const trimmed = String(name || '').trim();
+            if (!trimmed || trimmed.length > 32) return;
+            try {
+                localStorage.setItem('nabka_username', trimmed);
+                localStorage.setItem('nabka_mp_username', trimmed);
+            } catch (e) {}
+        };
+
         if (usernameInput) {
             usernameInput.placeholder = `Например: ${randomPlaceholder}`;
             usernameInput.value = initialName ? initialName : randomPlaceholder;
@@ -241,6 +252,7 @@ export const MultiplayerClient = {
                 if (hUser) hUser.textContent = '@' + preview;
                 if (lTag) lTag.textContent = '@' + preview;
                 if (helpUser) helpUser.textContent = '@' + preview;
+                persistUsername(usernameInput.value);
             });
         }
 
@@ -265,6 +277,7 @@ export const MultiplayerClient = {
                     this.showLoginError('Имя должно быть от 1 до 32 символов');
                     return;
                 }
+                persistUsername(rawName);
                 this.connect(rawName, false);
             });
         }
@@ -864,6 +877,11 @@ export const MultiplayerClient = {
                     this.lastPoliceStateSequence = 0;
                     this.lastVehicleImpulseSequence = 0;
                     GAME_STATE.policeStateSequence = -1;
+                    GAME_STATE.arenaStateSequence = -1;
+                    if (GAME_STATE.arenaMembers instanceof Map) {
+                        GAME_STATE.arenaMembers.clear();
+                    }
+                    GAME_STATE.arenaDuel = null;
                     if (GAME_STATE.activePoliceEncounter || (GAME_STATE.policeFineSequence && GAME_STATE.policeFineSequence.active)) {
                         closeNpcDialogue({ force: true });
                     } else {
@@ -1228,6 +1246,30 @@ export const MultiplayerClient = {
                             showToast('🚓 Вы ушли от погони ДПС!', 'emerald', 3000);
                         }
                     }
+                }
+                break;
+            }
+            case 'arena_state': {
+                applyArenaStateSnapshot(GAME_STATE, msg);
+                break;
+            }
+            case 'arena_event': {
+                const ev = applyArenaEvent(GAME_STATE, msg);
+                if (!ev) break;
+                if (ev.event === 'duel_start') {
+                    SoundManager.playArenaSound?.('draw');
+                } else if (ev.event === 'duel_miss') {
+                    SoundManager.playArenaSound?.('click');
+                    triggerArenaFX(ev.memberId, 'misfire');
+                } else if (ev.event === 'duel_ban') {
+                    SoundManager.playArenaSound?.('gunshot');
+                    triggerArenaFX(ev.memberId, 'muzzle');
+                    if (Player.position && Math.hypot(Player.position.x - 168.67, Player.position.z - 3.24) <= 80) {
+                        triggerCameraShake(0.55);
+                    }
+                } else if (ev.event === 'horse_exit') {
+                    SoundManager.playArenaSound?.('gallop');
+                    showToast(`🐎 ${ev.displayName}: ${ev.text || 'ХУЙ ВРАГАМ КУБАНИ'}`, 'amber', 4500);
                 }
                 break;
             }

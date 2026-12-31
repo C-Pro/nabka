@@ -109,11 +109,16 @@ type worldCollider struct {
 	rotY     float64
 }
 
+type stadiumTransform struct {
+	x, y, z, rotY, scale float64
+}
+
 type worldMapConfig struct {
 	tree          worldCollider
 	vehicleIDs    []string
 	vehicleMasses map[string]float64
 	fortress      fortressCoords
+	stadium       stadiumTransform
 	playerBounds  worldBoundsRect
 	vehicleBounds worldBoundsRect
 	colliders     []worldCollider
@@ -200,6 +205,7 @@ func loadWorldMapConfig() worldMapConfig {
 			"car_4": 1450.0,
 		},
 		fortress: fortressCoords{x: 127.87, z: -124.43, radius: 6.0},
+		stadium:  stadiumTransform{x: 168.67, y: 0, z: 3.24, rotY: -1.55, scale: 1.84},
 		playerBounds: worldBoundsRect{
 			minX: -72.0,
 			maxX: 294.0,
@@ -305,6 +311,30 @@ func loadWorldMapConfig() worldMapConfig {
 		}
 		cfg.vehicleIDs = append(cfg.vehicleIDs, v.ID)
 		cfg.vehicleMasses[v.ID] = inferCarMassFromName(v.Name)
+	}
+
+	for _, lm := range parsed.Landmarks {
+		if lm.ID == "dynamo_stadium" {
+			st := stadiumTransform{
+				x:     lm.X,
+				y:     0,
+				z:     lm.Z,
+				rotY:  0,
+				scale: 1,
+			}
+			if lm.Y != nil {
+				st.y = *lm.Y
+			}
+			if lm.RotY != nil {
+				st.rotY = *lm.RotY
+			} else if lm.Rotation != nil {
+				st.rotY = *lm.Rotation
+			}
+			if lm.Scale != nil && IsFinite(*lm.Scale) && *lm.Scale > 0 {
+				st.scale = *lm.Scale
+			}
+			cfg.stadium = st
+		}
 	}
 
 	for _, it := range parsed.Interactables {
