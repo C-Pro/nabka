@@ -261,6 +261,28 @@ describe('Mobile Controls - Directional Arrow Buttons (D-Pad)', () => {
         expect(rightBtn.classList.contains('touch-active')).toBe(false);
     });
 
+    test('a corner press stays cardinal until dragged, then tracks eight directions and neutral', () => {
+        const zone = mockElements['touch-arrows-zone'];
+        const finger = (event, clientX, clientY) => zone.dispatchEvent(event, {
+            changedTouches: [{ identifier: 12, clientX, clientY }]
+        });
+        const active = () => [...'wasd'].filter(key => GAME_STATE.keys[key]).join('');
+        finger('touchstart', 35, 212);
+        finger('touchmove', 37, 214);
+        expect(active()).toBe('a');
+        finger('touchmove', 55, 215);
+        expect(active()).toBe('wa');
+        finger('touchmove', 160, 215);
+        expect(active()).toBe('wd');
+        finger('touchmove', 102, 250);
+        expect(active()).toBe('');
+        finger('touchmove', 35, 212);
+        expect(active()).toBe('wa');
+        finger('touchcancel', 35, 212);
+        finger('touchmove', 160, 250);
+        expect(active()).toBe('');
+    });
+
     test('diagonal touch activates two directions simultaneously (Up + Left)', () => {
         const zone = mockElements['touch-arrows-zone'];
         const upBtn = mockElements['btn-arrow-up'];
@@ -389,16 +411,16 @@ describe('Mobile Controls - Turbo / Nitro Toggle', () => {
         const gasBtn = mockElements['btn-car-gas'];
         const zone = mockElements['touch-arrows-zone'];
 
-        // 1. Toggle Turbo ON with right thumb
+        // 1. Toggle Turbo ON with left thumb
         sprintBtn.dispatchEvent('touchstart');
         expect(GAME_STATE.keys.shift).toBe(true);
 
-        // 2. Right thumb presses gas pedal
+        // 2. Left thumb presses gas pedal
         gasBtn.dispatchEvent('touchstart');
         expect(GAME_STATE.keys.w).toBe(true);
         expect(GAME_STATE.keys.shift).toBe(true); // Nitro MUST stay active!
 
-        // 3. Left thumb steers right
+        // 3. Right thumb steers right
         zone.dispatchEvent('touchstart', {
             changedTouches: [{ identifier: 15, clientX: 160, clientY: 250 }]
         });
@@ -456,12 +478,12 @@ describe('Mobile Controls - Car Pedals & Multi-Touch', () => {
         const rightBtn = mockElements['btn-arrow-right'];
         const zone = mockElements['touch-arrows-zone'];
 
-        // 1. Hold gas pedal down with right thumb
+        // 1. Hold gas pedal down with left thumb
         gasBtn.dispatchEvent('touchstart');
         expect(GAME_STATE.keys.w).toBe(true);
         expect(gasBtn.classList.contains('touch-active')).toBe(true);
 
-        // 2. Press left arrow with left thumb
+        // 2. Press left arrow with right thumb
         zone.dispatchEvent('touchstart', {
             changedTouches: [{ identifier: 10, clientX: 35, clientY: 250 }]
         });
