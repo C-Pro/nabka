@@ -522,7 +522,6 @@ export function buildAllExportableModels(worldMap = {}) {
     models.set('sailboat_white.glb', ModelBuilders.sailboat(0xffffff));
     models.set('sailboat_blue.glb', ModelBuilders.sailboat(0x38bdf8));
     models.set('tanker.glb', ModelBuilders.tanker(8330525));
-    models.set('godzilla.glb', ModelBuilders.godzilla());
     models.set('seagull.glb', ModelBuilders.seagull());
     models.set('player.glb', ModelBuilders.player('Игрок', '#38bdf8'));
     models.set('dunya.glb', ModelBuilders.dunya());

@@ -6,6 +6,17 @@ import { completePOI, triggerPlayerSpeech, showToast } from './ui.js';
 import { Player, updatePromenadeNPCs } from './entities.js';
 import { ModelLoader, ModelBuilders, DEFAULT_LANDMARKS, generateDefaultPromenadeProps, computeModelBoundingBox } from './models.js';
 
+// Godzilla model: "godzilla now whit animation" by danielgfj
+// (https://sketchfab.com/3d-models/godzilla-now-whit-animation-14cb37465df44a708f908028c2523dcd),
+// CC-BY-4.0, baked to a static standing pose for the game.
+const GODZILLA_TARGET_HEIGHT = 26;
+const GODZILLA_INITIAL_SUBMERGED_DURATION = 4;
+const GODZILLA_SUBMERGED_DURATION = 12;
+const GODZILLA_RISE_DURATION = 5;
+const GODZILLA_SURFACE_DURATION = 38;
+const GODZILLA_SINK_DURATION = 4.5;
+const GODZILLA_SPLASH_LIFETIME = 3.0;
+
 export const World = {
     scene: null,
     camera: null,
@@ -31,6 +42,7 @@ export const World = {
     seagulls: [],
     distantTankers: [],
     godzilla: null,
+    godzillaSplash: null,
     worldLabels: [],
     landmarkGroups: [],
     stallGroups: [],
@@ -117,7 +129,9 @@ export const World = {
         el.className = 'absolute top-0 left-0 -translate-x-1/2 -translate-y-full bg-slate-950/75 border border-slate-600/60 text-slate-100 text-[11px] font-bold px-2 py-0.5 rounded-md shadow whitespace-nowrap transition-opacity duration-150';
         el.textContent = text;
         container.appendChild(el);
-        this.worldLabels.push({ el, pos: new THREE.Vector3(x, y, z) });
+        const item = { el, pos: new THREE.Vector3(x, y, z) };
+        this.worldLabels.push(item);
+        return item;
     },
 
     registerPOIInteractables(worldMap) {
@@ -154,6 +168,7 @@ export const World = {
         this.seagulls = [];
         this.distantTankers = [];
         this.godzilla = null;
+        this.godzillaSplash = null;
         this.fishes = [];
         this.jellyfish = [];
         this.starfish = [];
@@ -1284,83 +1299,259 @@ export const World = {
 
     buildGodzilla(spec = null) {
         const config = spec && typeof spec === 'object' ? spec : {};
-        const x = Number.isFinite(Number(config.x)) ? Number(config.x) : -112;
-        const z = Number.isFinite(Number(config.z)) ? Number(config.z) : -40;
-        const scale = Number.isFinite(Number(config.scale)) && Number(config.scale) > 0 ? Number(config.scale) : 1;
+        const x = Number.isFinite(Number(config.x)) ? Number(config.x) : -62;
+        const z = Number.isFinite(Number(config.z)) ? Number(config.z) : -55;
         const speed = Number.isFinite(Number(config.speed)) ? Number(config.speed) : 1.15;
         const dir = Number(config.dir) < 0 ? -1 : 1;
-        const group = ModelLoader.instantiate('models/godzilla.glb', () => ModelBuilders.godzilla());
+        const raw = ModelLoader.instantiate('models/godzilla.glb', () => ModelBuilders.godzilla()) || ModelBuilders.godzilla();
+        raw.traverse ? raw.traverse(node => {
+            if (!node.isMesh || !node.material) return;
+            const materials = Array.isArray(node.material) ? node.material : [node.material];
+            for (const mat of materials) {
+                if (mat && mat.map && mat.emissive) {
+                    mat.emissiveMap = mat.map;
+                    mat.emissive.setHex(0xffffff);
+                    mat.emissiveIntensity = 0.55;
+                    mat.needsUpdate = true;
+                }
+                node.castShadow = false;
+            }
+        }) : null;
+        const box = (raw.userData && raw.userData.boundingBox) || computeModelBoundingBox(raw);
+        const minX = box ? box.minX : -0.036;
+        const maxX = box ? box.maxX : 0.026;
+        const minY = box ? box.minY : -0.146;
+        const maxY = box ? box.maxY : 0.042;
+        const minZ = box ? box.minZ : -0.112;
+        const maxZ = box ? box.maxZ : 0.006;
+        const modelHeight = Math.max(0.001, maxY - minY);
+        const targetHeight = Number.isFinite(Number(config.height)) && Number(config.height) > 0
+            ? Number(config.height)
+            : GODZILLA_TARGET_HEIGHT;
+        const modelScale = targetHeight / modelHeight;
+        const centerX = (minX + maxX) / 2;
+        const centerZ = (minZ + maxZ) / 2;
 
-        group.position.set(x, getSeabedHeightAt(x, z), z);
-        group.scale.setScalar(scale);
+        const body = new THREE.Group();
+        body.name = 'godzillaModel';
+        body.add(raw);
+        body.scale.setScalar(modelScale);
+        body.position.set(-centerX * modelScale, -minY * modelScale, -centerZ * modelScale);
+
+        const group = new THREE.Group();
+        group.name = 'godzilla';
+        group.add(body);
+
+        const seabedY = getSeabedHeightAt(x, z);
+        const hiddenY = SEA_SURFACE_Y - targetHeight - 2.0;
+        group.position.set(x, hiddenY, z);
         group.rotation.y = dir > 0 ? 0 : Math.PI;
+        group.visible = false;
         group.userData = {
-            ...group.userData,
             editorCategory: 'godzilla',
             editorId: 'godzilla',
             configRef: config
         };
         this.scene.add(group);
 
-        const tail = [];
-        for (let i = 0; i < 6; i++) {
-            const segment = group.getObjectByName(`tail_${i}`);
-            if (segment) tail.push(segment);
-        }
+        const label = this.registerWorldLabel('🦖 Годзилла в заливе', x, -200, z);
 
         this.godzilla = {
             group,
+            model: raw,
             config,
             speed,
             dir,
             x,
-            minZ: -160,
-            maxZ: 160,
-            parts: {
-                head: group.getObjectByName('headPivot'),
-                jaw: group.getObjectByName('jawPivot'),
-                leftArm: group.getObjectByName('leftArm'),
-                rightArm: group.getObjectByName('rightArm'),
-                leftLeg: group.getObjectByName('leftLeg'),
-                rightLeg: group.getObjectByName('rightLeg'),
-                tail
-            }
+            scale: modelScale,
+            targetHeight,
+            label,
+            minZ: -140,
+            maxZ: 90,
+            surfaceBaseY: seabedY,
+            hiddenY,
+            sinkFromY: seabedY,
+            phase: 'submerged',
+            phaseTime: 0,
+            phaseDuration: GODZILLA_INITIAL_SUBMERGED_DURATION,
+            emergeCount: 0,
+            splashTriggered: false
         };
     },
 
-    updateGodzilla(time, dt) {
+    startGodzillaSplash(x, z) {
+        if (!this.scene) return null;
+        const splash = { age: 0, rings: [], particles: null, velocities: null };
+
+        for (let i = 0; i < 2; i++) {
+            const ring = new THREE.Mesh(
+                new THREE.RingGeometry(1.0, 1.28, 32),
+                new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.72 - i * 0.18, side: THREE.DoubleSide, depthWrite: false })
+            );
+            ring.name = `godzillaSplashRing_${i}`;
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.set(x, SEA_SURFACE_Y + 0.08 + i * 0.03, z);
+            this.scene.add(ring);
+            splash.rings.push(ring);
+        }
+
+        const count = 110;
+        const positions = new Float32Array(count * 3);
+        const velocities = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+            const angle = (i / count) * Math.PI * 2 + ((i * 37) % 11) * 0.05;
+            const radius = 2 + ((i * 53) % 91) / 10;
+            positions[i * 3] = x + Math.cos(angle) * radius;
+            positions[i * 3 + 1] = SEA_SURFACE_Y + 0.2 + ((i * 17) % 7) * 0.25;
+            positions[i * 3 + 2] = z + Math.sin(angle) * radius;
+            const speed = 4 + ((i * 29) % 70) / 10;
+            velocities[i * 3] = Math.cos(angle) * speed;
+            velocities[i * 3 + 1] = 5 + ((i * 13) % 90) / 10;
+            velocities[i * 3 + 2] = Math.sin(angle) * speed;
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        const particles = new THREE.Points(geo, new THREE.PointsMaterial({
+            color: 0xe0f2fe,
+            size: 1.1,
+            transparent: true,
+            opacity: 0.9,
+            depthWrite: false
+        }));
+        particles.name = 'godzillaSplashParticles';
+        this.scene.add(particles);
+        splash.particles = particles;
+        splash.velocities = velocities;
+        this.godzillaSplash = splash;
+        return splash;
+    },
+
+    updateGodzillaSplash(dt) {
+        const splash = this.godzillaSplash;
+        if (!splash) return;
+        splash.age += dt;
+        const t = Math.min(1, splash.age / GODZILLA_SPLASH_LIFETIME);
+        splash.rings.forEach((ring, idx) => {
+            const s = 2.5 + t * (16 + idx * 5);
+            ring.scale.set(s, s, s);
+            if (ring.material) ring.material.opacity = Math.max(0, (0.72 - idx * 0.18) * (1 - t));
+        });
+        if (splash.particles) {
+            const attr = splash.particles.geometry.attributes.position;
+            const vel = splash.velocities;
+            const drag = Math.max(0, 1 - dt * 0.7);
+            for (let i = 0; i < attr.count; i++) {
+                const vx = vel[i * 3] * drag;
+                const vy = vel[i * 3 + 1] - 9.8 * dt;
+                const vz = vel[i * 3 + 2] * drag;
+                vel[i * 3] = vx;
+                vel[i * 3 + 1] = vy;
+                vel[i * 3 + 2] = vz;
+                attr.setXYZ(
+                    i,
+                    attr.getX(i) + vx * dt,
+                    Math.max(SEA_SURFACE_Y, attr.getY(i) + vy * dt),
+                    attr.getZ(i) + vz * dt
+                );
+            }
+            attr.needsUpdate = true;
+            if (splash.particles.material) {
+                splash.particles.material.opacity = Math.max(0, 0.9 * (1 - t));
+            }
+        }
+        if (splash.age >= GODZILLA_SPLASH_LIFETIME) {
+            splash.rings.forEach(ring => { this.scene.remove(ring); });
+            if (splash.particles) this.scene.remove(splash.particles);
+            this.godzillaSplash = null;
+        }
+    },
+
+    updateGodzilla(time, dt, playerPos = null) {
         const entity = this.godzilla;
         if (!entity || !entity.group) return;
         const group = entity.group;
-        const parts = entity.parts;
+        entity.phaseTime += dt;
+        const seabedY = getSeabedHeightAt(group.position.x, group.position.z);
 
-        group.position.z += entity.dir * entity.speed * dt;
-        if (group.position.z > entity.maxZ) {
-            group.position.z = entity.maxZ;
-            entity.dir = -1;
-        } else if (group.position.z < entity.minZ) {
-            group.position.z = entity.minZ;
-            entity.dir = 1;
+        if (entity.phase === 'submerged') {
+            group.visible = false;
+            if (entity.label) entity.label.pos.set(group.position.x, -200, group.position.z);
+            if (playerPos && Number.isFinite(Number(playerPos.z))) {
+                group.position.z = Math.max(entity.minZ + 10, Math.min(entity.maxZ - 5, Number(playerPos.z)));
+            }
+            const nearPlayer = playerPos
+                && Number.isFinite(Number(playerPos.x))
+                && Number.isFinite(Number(playerPos.z))
+                && Math.hypot(playerPos.x - group.position.x, playerPos.z - group.position.z) < 75;
+            if (entity.phaseTime >= entity.phaseDuration || (nearPlayer && entity.phaseTime >= 0.8)) {
+                entity.phase = 'rising';
+                entity.phaseTime = 0;
+                entity.emergeCount += 1;
+                entity.splashTriggered = false;
+                group.visible = true;
+                group.position.y = entity.hiddenY;
+                showToast('🦖 Залив вздымается — Годзилла выходит из воды!', 'amber');
+            }
+        } else if (entity.phase === 'rising') {
+            const t = Math.min(1, entity.phaseTime / GODZILLA_RISE_DURATION);
+            const ease = t * t * (3 - 2 * t);
+            group.position.y = entity.hiddenY + (seabedY - entity.hiddenY) * ease;
+            group.rotation.y = entity.dir > 0 ? 0 : Math.PI;
+            group.rotation.z = Math.sin(time * 0.8) * 0.025 * (1 - t * 0.35);
+            group.rotation.x = Math.sin(time * 1.1) * 0.02;
+            if (!entity.splashTriggered && group.position.y + entity.targetHeight >= SEA_SURFACE_Y - 0.8) {
+                entity.splashTriggered = true;
+                this.startGodzillaSplash(group.position.x, group.position.z);
+                const listener = playerPos || (this.camera && this.camera.position) || { x: 0, z: 0 };
+                SoundManager.playGodzillaEmergence({
+                    sourcePos: { x: group.position.x, z: group.position.z },
+                    listenerPos: listener,
+                    cameraYaw: GAME_STATE.cameraYaw || 0
+                });
+            }
+            if (entity.label) entity.label.pos.set(group.position.x, group.position.y + entity.targetHeight + 3, group.position.z);
+            if (t >= 1) {
+                group.position.y = seabedY;
+                entity.phase = 'surfaced';
+                entity.phaseTime = 0;
+            }
+        } else if (entity.phase === 'surfaced') {
+            group.position.z += entity.dir * entity.speed * dt;
+            if (group.position.z > entity.maxZ) {
+                group.position.z = entity.maxZ;
+                entity.dir = -1;
+            } else if (group.position.z < entity.minZ) {
+                group.position.z = entity.minZ;
+                entity.dir = 1;
+            }
+            const baseY = getSeabedHeightAt(group.position.x, group.position.z);
+            group.position.y = baseY + Math.abs(Math.sin(time * 1.25)) * 0.35;
+            group.rotation.y = entity.dir > 0 ? 0 : Math.PI;
+            group.rotation.z = Math.sin(time * 0.7) * 0.022;
+            group.rotation.x = Math.sin(time * 0.55) * 0.018;
+            if (entity.label) entity.label.pos.set(group.position.x, group.position.y + entity.targetHeight + 3, group.position.z);
+            if (entity.phaseTime >= GODZILLA_SURFACE_DURATION) {
+                entity.phase = 'sinking';
+                entity.phaseTime = 0;
+                entity.sinkFromY = baseY;
+            }
+        } else if (entity.phase === 'sinking') {
+            const t = Math.min(1, entity.phaseTime / GODZILLA_SINK_DURATION);
+            const ease = t * t * (3 - 2 * t);
+            const fromY = Number.isFinite(entity.sinkFromY) ? entity.sinkFromY : seabedY;
+            group.position.y = fromY + (entity.hiddenY - fromY) * ease;
+            group.rotation.z = Math.sin(time * 0.7) * 0.02;
+            if (entity.label) entity.label.pos.set(group.position.x, group.position.y + entity.targetHeight + 3, group.position.z);
+            if (t >= 1) {
+                entity.phase = 'submerged';
+                entity.phaseTime = 0;
+                entity.phaseDuration = GODZILLA_SUBMERGED_DURATION;
+                group.position.y = entity.hiddenY;
+                group.visible = false;
+            }
         }
-        group.position.y = getSeabedHeightAt(group.position.x, group.position.z) + Math.abs(Math.sin(time * 1.6)) * 0.25;
-        group.rotation.y = entity.dir > 0 ? 0 : Math.PI;
-        group.rotation.z = Math.sin(time * 0.7) * 0.018;
-        group.rotation.x = Math.sin(time * 0.9) * 0.012;
 
-        if (parts.head) {
-            parts.head.rotation.y = Math.sin(time * 0.5) * 0.18;
-            parts.head.rotation.x = Math.sin(time * 0.65) * 0.06;
-        }
-        if (parts.jaw) {
-            parts.jaw.rotation.x = Math.max(0, Math.sin(time * 0.42)) * 0.42;
-        }
-        if (parts.leftArm) parts.leftArm.rotation.x = 0.55 + Math.sin(time * 1.1) * 0.16;
-        if (parts.rightArm) parts.rightArm.rotation.x = 0.55 - Math.sin(time * 1.1) * 0.16;
-        if (parts.leftLeg) parts.leftLeg.rotation.x = Math.sin(time * 1.6) * 0.28;
-        if (parts.rightLeg) parts.rightLeg.rotation.x = -Math.sin(time * 1.6) * 0.28;
-        parts.tail.forEach((segment, index) => {
-            segment.rotation.y = Math.sin(time * 1.4 - index * 0.55) * (0.13 + index * 0.03);
-        });
+        this.updateGodzillaSplash(dt);
     },
 
     initSeagullsAndDriftParticles() {
@@ -2148,7 +2339,7 @@ export const World = {
             ship.group.rotation.y = ship.dir > 0 ? 0 : Math.PI;
         });
 
-        this.updateGodzilla(time, dt);
+        this.updateGodzilla(time, dt, playerPos);
 
         updatePromenadeNPCs({
             npcs: this.npcs,

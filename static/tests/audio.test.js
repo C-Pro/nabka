@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, mock } from 'bun:test';
-import { SoundManager, calculateTargetGear, calculateDriftState, GEAR_SEGMENTS } from '../js/audio.js';
+import { SoundManager, calculateTargetGear, calculateDriftState, GEAR_SEGMENTS, computeGodzillaAcoustics } from '../js/audio.js';
 import { GAME_STATE } from '../js/state.js';
 
 function createMockAudioParam(initialValue = 0) {
@@ -693,6 +693,42 @@ describe('SoundManager MP3 Audio Engine', () => {
         SoundManager.playActionSound('jump');
 
         expect(mockCtx.resume).toHaveBeenCalled();
+    });
+
+    test('computeGodzillaAcoustics falls off with distance and pans with camera yaw', () => {
+        const near = computeGodzillaAcoustics({
+            sourcePos: { x: -62, z: -55 },
+            listenerPos: { x: -16, z: -55 },
+            cameraYaw: 0
+        });
+        const far = computeGodzillaAcoustics({
+            sourcePos: { x: -62, z: -55 },
+            listenerPos: { x: 250, z: 250 },
+            cameraYaw: 0
+        });
+        expect(near.active).toBe(true);
+        expect(near.volume).toBeGreaterThan(0.4);
+        expect(near.volume).toBeLessThanOrEqual(0.85);
+        expect(near.pan).toBeCloseTo(-0.85, 2);
+        expect(far.active).toBe(false);
+        expect(far.volume).toBe(0);
+    });
+
+    test('playGodzillaEmergence schedules splash and roar audio', () => {
+        SoundManager.surfaceSfxGain = createMockGainNode(1.0);
+        SoundManager.godzillaRoarBuffer = { duration: 6.29 };
+        mockCtx.createBufferSource.mockClear();
+        mockCtx.createOscillator.mockClear();
+
+        const played = SoundManager.playGodzillaEmergence({
+            sourcePos: { x: -62, z: -55 },
+            listenerPos: { x: 0, z: 22 },
+            cameraYaw: 0
+        });
+
+        expect(played).toBe(true);
+        expect(mockCtx.createBufferSource.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(mockCtx.createOscillator.mock.calls.length).toBeGreaterThanOrEqual(1);
     });
 
     test('playCannonShotWithRetry binds touchend and pointerup for mobile activation', () => {

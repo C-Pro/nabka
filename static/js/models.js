@@ -221,8 +221,20 @@ export async function parseGLB(arrayBuffer) {
                 if (Array.isArray(matDef.emissiveFactor)) {
                     const [er, eg, eb] = matDef.emissiveFactor;
                     if (er > 0 || eg > 0 || eb > 0) {
-                        mat.emissive = new THREE.Color(er, eg, eb);
-                        mat.emissiveIntensity = extras.emissiveIntensity !== undefined ? extras.emissiveIntensity : 1.0;
+                        const emTexDef = matDef.emissiveTexture;
+                        if (!emTexDef) {
+                            mat.emissive = new THREE.Color(er, eg, eb);
+                            mat.emissiveIntensity = extras.emissiveIntensity !== undefined ? extras.emissiveIntensity : 1.0;
+                        } else if ((emTexDef.texCoord === undefined || emTexDef.texCoord === 0) && textures[emTexDef.index]) {
+                            mat.emissive = new THREE.Color(er, eg, eb);
+                            mat.emissiveMap = textures[emTexDef.index];
+                            const strength = matDef.extensions && matDef.extensions.KHR_materials_emissive_strength
+                                ? matDef.extensions.KHR_materials_emissive_strength.emissiveStrength
+                                : undefined;
+                            mat.emissiveIntensity = extras.emissiveIntensity !== undefined
+                                ? extras.emissiveIntensity
+                                : (strength !== undefined ? strength : 1.0);
+                        }
                     }
                 }
             }
