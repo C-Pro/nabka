@@ -7,6 +7,7 @@ import { SoundManager, computePoliceSirenAcoustics } from './audio.js';
 import { World } from './world.js';
 import { completePOI, triggerPlayerSpeech, showToast, closeNpcDialogue, dismissInteractionPrompt, showLocalLabels, hideLocalLabels, LOCAL_LABEL_EXIT_VEHICLE_DURATION_MS, updatePolicePursuitBanner } from './ui.js';
 import { ModelLoader, ModelBuilders } from './models.js';
+import { WALK_SPEED, SPRINT_SPEED, JUMP_SPEED, GRAVITY, AIR_MAX_WISHSPEED, AIR_ACCELERATE, GROUND_FRICTION_FACTOR, computeWishDirection, applyAirAcceleration } from './bunnyhop.js';
 
 export const Player = {
     group: null,
@@ -112,36 +113,47 @@ export const Player = {
             }
         }
 
-        const inputLen = Math.hypot(moveForward, moveRight);
-        const isMoving = inputLen > 0.05;
+        const wish = computeWishDirection(moveForward, moveRight, GAME_STATE.cameraYaw);
+        const isMoving = Math.hypot(moveForward, moveRight) > 0.05;
         const isSprinting = Boolean(GAME_STATE.keys.shift || GAME_STATE.joystickSprint);
-        const speed = isSprinting ? 14.5 : 8.2;
+        const speed = isSprinting ? SPRINT_SPEED : WALK_SPEED;
 
-        if (isMoving) {
+        if (GAME_STATE.keys.space && this.isGrounded && !this.isSwimming && !isGameplayInputSuspended()) {
+            // Holding jump hops again on every landing, before ground movement can reset speed.
+            this._applyJumpImpulse();
+            SoundManager.playActionSound('jump');
+        }
+
+        const airborne = !this.isGrounded && !this.isSwimming;
+
+        if (airborne) {
+            if (isMoving) {
+                this.emoteTimer = 0;
+                applyAirAcceleration(this.velocity, wish, AIR_MAX_WISHSPEED * wish.magnitude, AIR_ACCELERATE, dt);
+
+                const targetAngle = Math.atan2(wish.x, wish.z);
+                let diff = targetAngle - this.rotationY;
+                diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+                this.rotationY += diff * Math.min(1, dt * 12);
+            }
+            // No air friction: horizontal momentum stays with the player through the jump.
+        } else if (isMoving) {
             this.emoteTimer = 0;
-            const camForwardX = -Math.sin(GAME_STATE.cameraYaw);
-            const camForwardZ = -Math.cos(GAME_STATE.cameraYaw);
-            const camRightX = Math.cos(GAME_STATE.cameraYaw);
-            const camRightZ = -Math.sin(GAME_STATE.cameraYaw);
+            this.velocity.x = wish.x * wish.magnitude * speed;
+            this.velocity.z = wish.z * wish.magnitude * speed;
 
-            const dirX = (camForwardX * moveForward + camRightX * moveRight) / Math.max(1, inputLen);
-            const dirZ = (camForwardZ * moveForward + camRightZ * moveRight) / Math.max(1, inputLen);
-
-            this.velocity.x = dirX * speed;
-            this.velocity.z = dirZ * speed;
-
-            const targetAngle = Math.atan2(dirX, dirZ);
+            const targetAngle = Math.atan2(wish.x, wish.z);
             let diff = targetAngle - this.rotationY;
             diff = Math.atan2(Math.sin(diff), Math.cos(diff));
             this.rotationY += diff * Math.min(1, dt * 12);
         } else {
-            this.velocity.x *= 0.8;
-            this.velocity.z *= 0.8;
+            this.velocity.x *= GROUND_FRICTION_FACTOR;
+            this.velocity.z *= GROUND_FRICTION_FACTOR;
         }
         this.rotationY = Math.atan2(Math.sin(this.rotationY), Math.cos(this.rotationY));
 
         if (!this.isGrounded) {
-            this.velocity.y -= 26 * dt;
+            this.velocity.y -= GRAVITY * dt;
         }
 
         const pBounds = (World.worldMap && World.worldMap.bounds && World.worldMap.bounds.player)
@@ -335,11 +347,15 @@ export const Player = {
         }
     },
 
+    _applyJumpImpulse() {
+        this.velocity.y = JUMP_SPEED;
+        this.isGrounded = false;
+    },
+
     jump() {
         if (GAME_STATE.inVehicle || this.isSwimming || isGameplayInputSuspended()) return;
         if (this.isGrounded) {
-            this.velocity.y = 9.8;
-            this.isGrounded = false;
+            this._applyJumpImpulse();
             SoundManager.playActionSound('jump');
             if (Dunya.petType !== 'cat') {
                 Dunya.hopAndBark('Прыг! 🐾🤍');

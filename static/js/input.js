@@ -279,7 +279,7 @@ export function bindInputControls(worldMap = {}) {
             activeBrakeKeys.add(code);
             inputSources.keyboard.space = true;
             syncGameStateKeys();
-            Player.jump(MultiplayerClient);
+            if (!e.repeat) Player.jump(MultiplayerClient);
         } else {
             syncGameStateKeys();
         }
