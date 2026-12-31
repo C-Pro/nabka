@@ -149,7 +149,7 @@ export function openNpcDialogue(npc, playerPos) {
     SoundManager.ensureInit();
     SoundManager.playActionSound('cash');
     GAME_STATE.activeNpcChat = npc;
-    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = false;
+    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = GAME_STATE.keys.handbrake = false;
     if (typeof document !== 'undefined' && document.pointerLockElement && document.exitPointerLock) {
         document.exitPointerLock();
     }
@@ -208,7 +208,7 @@ export function closeNpcDialogue(options = {}) {
     GAME_STATE.activeNpcChat = null;
     clearPoliceEncounterState(GAME_STATE);
     const seqEnd = endPoliceFineSequenceState(GAME_STATE);
-    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = false;
+    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = GAME_STATE.keys.handbrake = false;
 
     if (prevEncounter && prevEncounter.stage === 'resolved' && prevEncounter.encounter_kind === 'traffic' &&
         !prevEncounter.vehicle_blocked && prevEncounter.car_id && Array.isArray(World?.vehicles)) {

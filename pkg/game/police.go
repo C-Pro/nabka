@@ -119,6 +119,7 @@ type worldMapConfig struct {
 	vehicleMasses map[string]float64
 	fortress      fortressCoords
 	stadium       stadiumTransform
+	playerBounds  worldBoundsRect
 	vehicleBounds worldBoundsRect
 	colliders     []worldCollider
 }
@@ -205,6 +206,12 @@ func loadWorldMapConfig() worldMapConfig {
 		},
 		fortress: fortressCoords{x: 127.87, z: -124.43, radius: 6.0},
 		stadium:  stadiumTransform{x: 168.67, y: 0, z: 3.24, rotY: -1.55, scale: 1.84},
+		playerBounds: worldBoundsRect{
+			minX: -72.0,
+			maxX: 294.0,
+			minZ: -170.0,
+			maxZ: 170.0,
+		},
 		vehicleBounds: worldBoundsRect{
 			minX: -13.0,
 			maxX: 290.0,
@@ -266,6 +273,12 @@ func loadWorldMapConfig() worldMapConfig {
 			Radius float64 `json:"radius"`
 		} `json:"interactables"`
 		Bounds struct {
+			Player *struct {
+				MinX float64 `json:"minX"`
+				MaxX float64 `json:"maxX"`
+				MinZ float64 `json:"minZ"`
+				MaxZ float64 `json:"maxZ"`
+			} `json:"player"`
 			Vehicle *struct {
 				MinX float64 `json:"minX"`
 				MaxX float64 `json:"maxX"`
@@ -332,6 +345,13 @@ func loadWorldMapConfig() worldMapConfig {
 			}
 			cfg.fortress = fortressCoords{x: it.X, z: it.Z, radius: r}
 			break
+		}
+	}
+
+	if parsed.Bounds.Player != nil {
+		b := parsed.Bounds.Player
+		if b.MaxX > b.MinX && b.MaxZ > b.MinZ {
+			cfg.playerBounds = worldBoundsRect{minX: b.MinX, maxX: b.MaxX, minZ: b.MinZ, maxZ: b.MaxZ}
 		}
 	}
 

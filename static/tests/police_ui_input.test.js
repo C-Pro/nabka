@@ -302,58 +302,64 @@ describe('Police UI, Input Safety, Radar/Labels & Audio', () => {
     test('unsolicited police_encounter_start clears all movement/touch/turbo inputs, halts car & player, blurs input, exits pointer lock, and awards NO +300 POI bonus', () => {
         const car = { id: 'car_0', vx: 12, vz: 18, speed: 21.6, yawRate: 0.7, isAwake: true };
         GAME_STATE.inVehicle = car;
-        GAME_STATE.keys = { w: true, a: true, s: false, d: true, shift: true, space: true };
+        GAME_STATE.keys = { w: true, a: true, s: false, d: true, shift: true, space: true, handbrake: true };
         GAME_STATE.joystickVector = { x: 0.9, y: -0.8 };
         GAME_STATE.joystickSprint = true;
         GAME_STATE.isDraggingCamera = true;
         setTurboToggle(true);
+        const prevVelocity = Player.velocity;
+        if (!Player.velocity) Player.velocity = { x: 0, y: 0, z: 0 };
         Player.velocity.x = 5;
         Player.velocity.y = 2;
         Player.velocity.z = -6;
         const focusedEl = globalThis.document.activeElement;
 
-        const opened = openPoliceEncounterModal({
-            encounter_id: 'enc_1',
-            cop_id: 'cop_0',
-            cop_name: 'Сержант Петров',
-            scenario_id: 'person_search',
-            title: 'Ориентировка',
-            opening: 'Гражданин, не видели тут высокого в чёрной куртке?',
-            options: [
-                { index: 0, text: 'Не видел', fine: 0 },
-                { index: 1, text: 'Ушёл к фонтану', fine: 0 }
-            ],
-            target_user: 'Димон-с-Первака'
-        });
+        try {
+            const opened = openPoliceEncounterModal({
+                encounter_id: 'enc_1',
+                cop_id: 'cop_0',
+                cop_name: 'Сержант Петров',
+                scenario_id: 'person_search',
+                title: 'Ориентировка',
+                opening: 'Гражданин, не видели тут высокого в чёрной куртке?',
+                options: [
+                    { index: 0, text: 'Не видел', fine: 0 },
+                    { index: 1, text: 'Ушёл к фонтану', fine: 0 }
+                ],
+                target_user: 'Димон-с-Первака'
+            });
 
-        expect(opened).toBe(true);
-        expect(isGameplayInputSuspended()).toBe(true);
-        expect(GAME_STATE.keys).toEqual({ w: false, a: false, s: false, d: false, shift: false, space: false });
-        expect(GAME_STATE.joystickVector).toEqual({ x: 0, y: 0 });
-        expect(GAME_STATE.joystickSprint).toBe(false);
-        expect(GAME_STATE.isDraggingCamera).toBe(false);
-        expect(isTurboActive()).toBe(false);
-        expect(mockEls['btn-arrow-up'].classList.contains('touch-active')).toBe(false);
-        expect(mockEls['btn-car-gas'].classList.contains('touch-active')).toBe(false);
+            expect(opened).toBe(true);
+            expect(isGameplayInputSuspended()).toBe(true);
+            expect(GAME_STATE.keys).toEqual({ w: false, a: false, s: false, d: false, shift: false, space: false, handbrake: false });
+            expect(GAME_STATE.joystickVector).toEqual({ x: 0, y: 0 });
+            expect(GAME_STATE.joystickSprint).toBe(false);
+            expect(GAME_STATE.isDraggingCamera).toBe(false);
+            expect(isTurboActive()).toBe(false);
+            expect(mockEls['btn-arrow-up'].classList.contains('touch-active')).toBe(false);
+            expect(mockEls['btn-car-gas'].classList.contains('touch-active')).toBe(false);
 
-        // Vehicle & player halted
-        expect(car.vx).toBe(0);
-        expect(car.vz).toBe(0);
-        expect(car.speed).toBe(0);
-        expect(car.yawRate).toBe(0);
-        expect(car.isAwake).toBe(false);
-        expect(Player.velocity.x).toBe(0);
-        expect(Player.velocity.y).toBe(0);
-        expect(Player.velocity.z).toBe(0);
+            // Vehicle & player halted
+            expect(car.vx).toBe(0);
+            expect(car.vz).toBe(0);
+            expect(car.speed).toBe(0);
+            expect(car.yawRate).toBe(0);
+            expect(car.isAwake).toBe(false);
+            expect(Player.velocity.x).toBe(0);
+            expect(Player.velocity.y).toBe(0);
+            expect(Player.velocity.z).toBe(0);
 
-        // Focus & pointer lock cleared
-        expect(focusedEl._blurred).toBe(true);
-        expect(globalThis.document.pointerLockElement).toBeNull();
+            // Focus & pointer lock cleared
+            expect(focusedEl._blurred).toBe(true);
+            expect(globalThis.document.pointerLockElement).toBeNull();
 
-        // NO +300 ₽ POI bonus!
-        expect(GAME_STATE.money).toBe(125400);
-        expect(GAME_STATE.completedPOIs.size).toBe(0);
-        expect(mockEls['npc-dialogue-modal'].classList.contains('hidden')).toBe(false);
+            // NO +300 ₽ POI bonus!
+            expect(GAME_STATE.money).toBe(125400);
+            expect(GAME_STATE.completedPOIs.size).toBe(0);
+            expect(mockEls['npc-dialogue-modal'].classList.contains('hidden')).toBe(false);
+        } finally {
+            Player.velocity = prevVelocity;
+        }
     });
 
     test('police modal blocks Escape, #btn-close-npc-chat, and movement keys until police_encounter_result resolves it, and supports Digit1..4', () => {

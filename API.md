@@ -184,11 +184,11 @@ Sent by clients to synchronize character position, velocity, orientation, and an
 | `username` | `string` | Server only | Enforced by the server from connection identity |
 | `type` | `string` | Yes | `"move"` |
 | `mode` | `string` | Yes | `"pedestrian"` |
-| `x` | `float64` | Yes | World X position (finite number) |
+| `x` | `float64` | Yes | World X position (finite number; clamped server-side to `world_map.json` `bounds.player`) |
 | `y` | `float64` | Yes | World Y position (elevation, finite number) |
-| `z` | `float64` | Yes | World Z position (finite number) |
-| `vx` | `float64` | No | Velocity along X axis (for dead-reckoning) |
-| `vz` | `float64` | No | Velocity along Z axis (for dead-reckoning) |
+| `z` | `float64` | Yes | World Z position (finite number; clamped server-side to `world_map.json` `bounds.player`) |
+| `vx` | `float64` | No | Velocity along X axis (for dead-reckoning; horizontal speed `hypot(vx, vz)` clamped server-side to `21.75 m/s`, i.e., `1.5×` sprint) |
+| `vz` | `float64` | No | Velocity along Z axis (for dead-reckoning; horizontal speed `hypot(vx, vz)` clamped server-side to `21.75 m/s`, i.e., `1.5×` sprint) |
 | `yaw` | `float64` | Yes | Heading/rotation angle in radians (finite number) |
 | `anim` | `string` | Yes | Animation state: `"idle"`, `"walk"`, `"run"`, `"jump"`, `"swim"`, or `"emote"` |
 
