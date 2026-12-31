@@ -7,6 +7,8 @@ import { SoundManager, computePoliceSirenAcoustics } from './audio.js';
 import { World } from './world.js';
 import { completePOI, triggerPlayerSpeech, showToast, closeNpcDialogue, dismissInteractionPrompt, showLocalLabels, hideLocalLabels, LOCAL_LABEL_EXIT_VEHICLE_DURATION_MS, updatePolicePursuitBanner } from './ui.js';
 import { ModelLoader, ModelBuilders } from './models.js';
+import { WALK_SPEED, SPRINT_SPEED, MAX_BUNNYHOP_SPEED, JUMP_SPEED, GRAVITY, AIR_MAX_WISHSPEED, AIR_ACCELERATE, GROUND_FRICTION_FACTOR, computeWishDirection, applyAirAcceleration, applyCasualAirAcceleration, clampHorizontalSpeed } from './bunnyhop.js';
+import { clearJumpAndBrakeInput } from './input.js';
 
 export const Player = {
     group: null,
@@ -98,9 +100,10 @@ export const Player = {
             }
         }
 
+        const inputSuspended = isGameplayInputSuspended();
         let moveForward = 0;
         let moveRight = 0;
-        if (!isGameplayInputSuspended()) {
+        if (!inputSuspended) {
             if (GAME_STATE.keys.w) moveForward += 1;
             if (GAME_STATE.keys.s) moveForward -= 1;
             if (GAME_STATE.keys.d) moveRight += 1;
@@ -112,122 +115,195 @@ export const Player = {
             }
         }
 
-        const inputLen = Math.hypot(moveForward, moveRight);
-        const isMoving = inputLen > 0.05;
+        const wish = computeWishDirection(moveForward, moveRight, GAME_STATE.cameraYaw);
+        const isMoving = Math.hypot(moveForward, moveRight) > 0.05;
         const isSprinting = Boolean(GAME_STATE.keys.shift || GAME_STATE.joystickSprint);
-        const speed = isSprinting ? 14.5 : 8.2;
+        const speed = isSprinting ? SPRINT_SPEED : WALK_SPEED;
+        const currentlyInWater = this.isSwimming || this.isInWater();
 
-        if (isMoving) {
+        if (GAME_STATE.keys.space && this.isGrounded && !currentlyInWater && !inputSuspended) {
+            // Holding jump hops again on every landing, before ground movement can reset speed.
+            this._applyJumpImpulse();
+            SoundManager.playActionSound('jump');
+        }
+
+        const airborne = !this.isGrounded && !currentlyInWater;
+
+        if (inputSuspended) {
+            if (GAME_STATE.activePoliceEncounter && GAME_STATE.activePoliceEncounter.stage !== 'resolved') {
+                this.velocity.x = 0;
+                this.velocity.z = 0;
+            } else {
+                const damp = Math.pow(GROUND_FRICTION_FACTOR, dt * 60);
+                this.velocity.x *= damp;
+                this.velocity.z *= damp;
+            }
+        } else if (airborne) {
+            if (isMoving) {
+                this.emoteTimer = 0;
+                if (GAME_STATE.keys.space) {
+                    // Casual bunny hop: Space held + any direction self-accelerates
+                    // and slowly steers toward the input, capped at MAX_BUNNYHOP_SPEED.
+                    applyCasualAirAcceleration(this.velocity, wish, dt, wish.magnitude, undefined, undefined, MAX_BUNNYHOP_SPEED, speed);
+                } else {
+                    applyAirAcceleration(this.velocity, wish, AIR_MAX_WISHSPEED * wish.magnitude, AIR_ACCELERATE, dt, MAX_BUNNYHOP_SPEED);
+                }
+
+                const targetAngle = Math.atan2(wish.x, wish.z);
+                let diff = targetAngle - this.rotationY;
+                diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+                this.rotationY += diff * Math.min(1, dt * 12);
+            }
+            clampHorizontalSpeed(this.velocity, MAX_BUNNYHOP_SPEED);
+            // No air friction: horizontal momentum stays with the player through the jump.
+        } else if (isMoving) {
             this.emoteTimer = 0;
-            const camForwardX = -Math.sin(GAME_STATE.cameraYaw);
-            const camForwardZ = -Math.cos(GAME_STATE.cameraYaw);
-            const camRightX = Math.cos(GAME_STATE.cameraYaw);
-            const camRightZ = -Math.sin(GAME_STATE.cameraYaw);
+            this.velocity.x = wish.x * wish.magnitude * speed;
+            this.velocity.z = wish.z * wish.magnitude * speed;
 
-            const dirX = (camForwardX * moveForward + camRightX * moveRight) / Math.max(1, inputLen);
-            const dirZ = (camForwardZ * moveForward + camRightZ * moveRight) / Math.max(1, inputLen);
-
-            this.velocity.x = dirX * speed;
-            this.velocity.z = dirZ * speed;
-
-            const targetAngle = Math.atan2(dirX, dirZ);
+            const targetAngle = Math.atan2(wish.x, wish.z);
             let diff = targetAngle - this.rotationY;
             diff = Math.atan2(Math.sin(diff), Math.cos(diff));
             this.rotationY += diff * Math.min(1, dt * 12);
         } else {
-            this.velocity.x *= 0.8;
-            this.velocity.z *= 0.8;
+            const damp = Math.pow(GROUND_FRICTION_FACTOR, dt * 60);
+            this.velocity.x *= damp;
+            this.velocity.z *= damp;
         }
         this.rotationY = Math.atan2(Math.sin(this.rotationY), Math.cos(this.rotationY));
 
         if (!this.isGrounded) {
-            this.velocity.y -= 26 * dt;
+            this.velocity.y -= GRAVITY * dt;
         }
 
         const pBounds = (World.worldMap && World.worldMap.bounds && World.worldMap.bounds.player)
             ? World.worldMap.bounds.player
             : { minX: MIN_SWIM_X, maxX: 294, minZ: -170, maxZ: 170 };
+        const minXBound = pBounds.minX ?? MIN_SWIM_X;
+        const startX = this.position.x;
+        const startZ = this.position.z;
+        const totalDx = this.velocity.x * dt;
+        const totalDz = this.velocity.z * dt;
+        const moveDist = Math.hypot(totalDx, totalDz);
+        const steps = Math.max(1, Math.min(8, Math.ceil(moveDist / 0.35)));
+        let stepDx = totalDx / steps;
+        let stepDz = totalDz / steps;
+        const candidatePos = new THREE.Vector3(startX, this.position.y, startZ);
+        const pushedNpcs = new Map();
 
-        const candidatePos = new THREE.Vector3(
-            Math.max(pBounds.minX ?? MIN_SWIM_X, Math.min(pBounds.maxX, this.position.x + this.velocity.x * dt)),
-            this.position.y,
-            Math.max(pBounds.minZ, Math.min(pBounds.maxZ, this.position.z + this.velocity.z * dt))
-        );
-
-        PhysicsEngine.resolveWorldCollision(candidatePos, 0.52, this.position.y);
-
-        if (this.position.y < 1.25) {
-            for (const v of World.vehicles) {
-                const dx = candidatePos.x - v.group.position.x;
-                const dz = candidatePos.z - v.group.position.z;
-                const dist = Math.hypot(dx, dz);
-                const minDist = 2.05;
-                if (dist < minDist && dist > 0.001) {
-                    candidatePos.x = v.group.position.x + (dx / dist) * minDist;
-                    candidatePos.z = v.group.position.z + (dz / dist) * minDist;
-                }
+        for (let step = 0; step < steps; step++) {
+            const rawX = candidatePos.x + stepDx;
+            const rawZ = candidatePos.z + stepDz;
+            candidatePos.x = Math.max(minXBound, Math.min(pBounds.maxX, rawX));
+            candidatePos.z = Math.max(pBounds.minZ, Math.min(pBounds.maxZ, rawZ));
+            if ((rawX < minXBound && this.velocity.x < 0) || (rawX > pBounds.maxX && this.velocity.x > 0)) {
+                this.velocity.x = 0;
+                stepDx = 0;
             }
-            if (GAME_STATE.policeCars instanceof Map) {
-                for (const pc of GAME_STATE.policeCars.values()) {
-                    const pPos = (pc.group && pc.group.position) || pc;
-                    const dx = candidatePos.x - pPos.x;
-                    const dz = candidatePos.z - pPos.z;
+            if ((rawZ < pBounds.minZ && this.velocity.z < 0) || (rawZ > pBounds.maxZ && this.velocity.z > 0)) {
+                this.velocity.z = 0;
+                stepDz = 0;
+            }
+
+            const preColX = candidatePos.x;
+            const preColZ = candidatePos.z;
+            PhysicsEngine.resolveWorldCollision(candidatePos, 0.52, this.position.y);
+
+            if (this.position.y < 1.25) {
+                for (const v of World.vehicles) {
+                    const dx = candidatePos.x - v.group.position.x;
+                    const dz = candidatePos.z - v.group.position.z;
                     const dist = Math.hypot(dx, dz);
                     const minDist = 2.05;
                     if (dist < minDist && dist > 0.001) {
-                        candidatePos.x = pPos.x + (dx / dist) * minDist;
-                        candidatePos.z = pPos.z + (dz / dist) * minDist;
+                        candidatePos.x = v.group.position.x + (dx / dist) * minDist;
+                        candidatePos.z = v.group.position.z + (dz / dist) * minDist;
+                    }
+                }
+                if (GAME_STATE.policeCars instanceof Map) {
+                    for (const pc of GAME_STATE.policeCars.values()) {
+                        const pPos = (pc.group && pc.group.position) || pc;
+                        const dx = candidatePos.x - pPos.x;
+                        const dz = candidatePos.z - pPos.z;
+                        const dist = Math.hypot(dx, dz);
+                        const minDist = 2.05;
+                        if (dist < minDist && dist > 0.001) {
+                            candidatePos.x = pPos.x + (dx / dist) * minDist;
+                            candidatePos.z = pPos.z + (dz / dist) * minDist;
+                        }
                     }
                 }
             }
-        }
 
-        if (remotePlayersMap) {
-            for (const rp of remotePlayersMap.values()) {
-                if (rp.mode === 'pedestrian' && rp.group.visible) {
-                    const dx = candidatePos.x - rp.group.position.x;
-                    const dz = candidatePos.z - rp.group.position.z;
-                    const dist = Math.hypot(dx, dz);
-                    const minDist = 0.85;
-                    if (dist < minDist && dist > 0.001 && Math.abs(this.position.y - rp.group.position.y) < 1.6) {
-                        candidatePos.x = rp.group.position.x + (dx / dist) * minDist;
-                        candidatePos.z = rp.group.position.z + (dz / dist) * minDist;
+            if (remotePlayersMap) {
+                for (const rp of remotePlayersMap.values()) {
+                    if (rp.mode === 'pedestrian' && rp.group.visible) {
+                        const dx = candidatePos.x - rp.group.position.x;
+                        const dz = candidatePos.z - rp.group.position.z;
+                        const dist = Math.hypot(dx, dz);
+                        const minDist = 0.85;
+                        if (dist < minDist && dist > 0.001 && Math.abs(this.position.y - rp.group.position.y) < 1.6) {
+                            candidatePos.x = rp.group.position.x + (dx / dist) * minDist;
+                            candidatePos.z = rp.group.position.z + (dz / dist) * minDist;
+                        }
                     }
                 }
             }
-        }
 
-        for (const npc of World.npcs) {
-            const dx = candidatePos.x - npc.group.position.x;
-            const dz = candidatePos.z - npc.group.position.z;
-            const dist = Math.hypot(dx, dz);
-            const minDist = 0.88;
-            if (dist < minDist && dist > 0.001 && this.position.y < 1.8) {
-                const nx = dx / dist;
-                const nz = dz / dist;
-                candidatePos.x = npc.group.position.x + nx * minDist;
-                candidatePos.z = npc.group.position.z + nz * minDist;
-                npc.group.position.x -= nx * 0.08;
-                npc.group.position.z -= nz * 0.08;
-            }
-        }
-
-        if (GAME_STATE.policeCops instanceof Map) {
-            for (const cop of GAME_STATE.policeCops.values()) {
-                const cPos = (cop.group && cop.group.position) || cop.renderPosition || cop;
-                const dx = candidatePos.x - cPos.x;
-                const dz = candidatePos.z - cPos.z;
+            for (const npc of World.npcs) {
+                const dx = candidatePos.x - npc.group.position.x;
+                const dz = candidatePos.z - npc.group.position.z;
                 const dist = Math.hypot(dx, dz);
                 const minDist = 0.88;
                 if (dist < minDist && dist > 0.001 && this.position.y < 1.8) {
-                    candidatePos.x = cPos.x + (dx / dist) * minDist;
-                    candidatePos.z = cPos.z + (dz / dist) * minDist;
+                    const nx = dx / dist;
+                    const nz = dz / dist;
+                    candidatePos.x = npc.group.position.x + nx * minDist;
+                    candidatePos.z = npc.group.position.z + nz * minDist;
+                    pushedNpcs.set(npc, { nx, nz });
+                }
+            }
+
+            if (GAME_STATE.policeCops instanceof Map) {
+                for (const cop of GAME_STATE.policeCops.values()) {
+                    const cPos = (cop.group && cop.group.position) || cop.renderPosition || cop;
+                    const dx = candidatePos.x - cPos.x;
+                    const dz = candidatePos.z - cPos.z;
+                    const dist = Math.hypot(dx, dz);
+                    const minDist = 0.88;
+                    if (dist < minDist && dist > 0.001 && this.position.y < 1.8) {
+                        candidatePos.x = cPos.x + (dx / dist) * minDist;
+                        candidatePos.z = cPos.z + (dz / dist) * minDist;
+                    }
+                }
+            }
+
+            candidatePos.x = Math.max(minXBound, Math.min(pBounds.maxX, candidatePos.x));
+            candidatePos.z = Math.max(pBounds.minZ, Math.min(pBounds.maxZ, candidatePos.z));
+
+            const pushX = candidatePos.x - preColX;
+            const pushZ = candidatePos.z - preColZ;
+            const pushLen = Math.hypot(pushX, pushZ);
+            if (pushLen > 1e-6) {
+                const nx = pushX / pushLen;
+                const nz = pushZ / pushLen;
+                const vn = this.velocity.x * nx + this.velocity.z * nz;
+                if (vn < 0) {
+                    this.velocity.x -= vn * nx;
+                    this.velocity.z -= vn * nz;
+                    stepDx = (this.velocity.x * dt) / steps;
+                    stepDz = (this.velocity.z * dt) / steps;
                 }
             }
         }
 
         this.position.x = candidatePos.x;
         this.position.z = candidatePos.z;
+        for (const [npc, dir] of pushedNpcs) {
+            npc.group.position.x -= dir.nx * 0.08;
+            npc.group.position.z -= dir.nz * 0.08;
+        }
+        clampHorizontalSpeed(this.velocity, MAX_BUNNYHOP_SPEED);
 
         const supportY = PhysicsEngine.getSupportHeightAt(this.position.x, this.position.z, this.position.y, 0.42, World.vehicles, GAME_STATE.inVehicle);
         const waterDepth = getWaterDepthAt(this.position.x, this.position.z);
@@ -239,6 +315,7 @@ export const Player = {
         if (Math.abs(targetSwimBlend - this.swimBlend) < 0.002) this.swimBlend = targetSwimBlend;
         this.isSwimming = this.swimBlend > 0.45;
 
+        let postStepInWater = inWater;
         if (inWater) {
             const idealSwimY = Math.min(getTargetSwimY(this.position.x, this.position.z), SEA_SURFACE_Y - 1.4);
             const desiredY = supportY + (idealSwimY - supportY) * this.swimBlend;
@@ -264,6 +341,14 @@ export const Player = {
             } else {
                 this.isGrounded = false;
             }
+            const landedInWater = this.isInWater();
+            if (landedInWater) {
+                postStepInWater = true;
+            } else if (this.isGrounded && GAME_STATE.keys.space && !this.isSwimming && !inputSuspended) {
+                // Re-jump immediately on landing to avoid a 1-frame grounded animation/network glitch.
+                this._applyJumpImpulse();
+                SoundManager.playActionSound('jump');
+            }
         }
 
         const pronePitch = 1.35 * this.swimBlend;
@@ -277,7 +362,7 @@ export const Player = {
         this.group.rotation.x = pronePitch;
         this.head.rotation.x = -0.42 * this.swimBlend;
 
-        const inAir = !this.isGrounded && !inWater && this.swimBlend < 0.05;
+        const inAir = !this.isGrounded && !postStepInWater && this.swimBlend < 0.05;
         if (this.isSwimming) this.emoteTimer = 0;
         if (this.emoteTimer > 0 && !this.isSwimming) {
             this.emoteTimer -= dt;
@@ -335,11 +420,24 @@ export const Player = {
         }
     },
 
+    isInWater(x = this.position?.x, y = this.position?.y, z = this.position?.z) {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+        const waterDepth = getWaterDepthAt(x, z);
+        if (waterDepth <= 0) return false;
+        const supportY = PhysicsEngine.getSupportHeightAt(x, z, y, 0.42, World.vehicles, GAME_STATE.inVehicle);
+        const onPier = supportY > SEA_SURFACE_Y + 0.5 && y >= supportY - 0.15;
+        return !onPier && y <= SEA_SURFACE_Y + 0.35;
+    },
+
+    _applyJumpImpulse() {
+        this.velocity.y = JUMP_SPEED;
+        this.isGrounded = false;
+    },
+
     jump() {
-        if (GAME_STATE.inVehicle || this.isSwimming || isGameplayInputSuspended()) return;
+        if (GAME_STATE.inVehicle || this.isSwimming || this.isInWater() || isGameplayInputSuspended()) return;
         if (this.isGrounded) {
-            this.velocity.y = 9.8;
-            this.isGrounded = false;
+            this._applyJumpImpulse();
             SoundManager.playActionSound('jump');
             if (Dunya.petType !== 'cat') {
                 Dunya.hopAndBark('Прыг! 🐾🤍');
@@ -962,7 +1060,8 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
             }
         }
         GAME_STATE.inVehicle = null;
-        GAME_STATE.keys.w = GAME_STATE.keys.s = GAME_STATE.keys.space = false;
+        clearJumpAndBrakeInput();
+        GAME_STATE.keys.w = GAME_STATE.keys.s = false;
         SoundManager.updateVehicleAudio(null, false, false, false, false);
         if (speedBox) {
             speedBox.classList.add('hidden');
@@ -997,6 +1096,7 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
             closeNpcDialogue();
         }
         GAME_STATE.inVehicle = carObj;
+        clearJumpAndBrakeInput();
         if (carObj.headBeam) carObj.headBeam.intensity = GAME_STATE.headlightsOn ? 1.8 : 0;
         hideLocalLabels();
         carObj.snapshotBuffer = null;
@@ -1058,7 +1158,7 @@ export function updateWorldVehicles(dt, worldMap = null) {
             if (GAME_STATE.keys.d || GAME_STATE.joystickVector.x > 0.2) turn -= 1;
 
             isBoostActive = Boolean(GAME_STATE.keys.shift || GAME_STATE.joystickSprint);
-            isHandbrakeActive = Boolean(GAME_STATE.keys.space);
+            isHandbrakeActive = Boolean(GAME_STATE.keys.space || GAME_STATE.keys.handbrake);
         }
 
         input = {

@@ -18,7 +18,7 @@ export function triggerCurrentInteraction() {
 }
 
 export const inputSources = {
-    keyboard: { w: false, a: false, s: false, d: false, shift: false, space: false },
+    keyboard: { w: false, a: false, s: false, d: false, shift: false, space: false, handbrake: false },
     dpad: { w: false, a: false, s: false, d: false },
     pedals: { gas: false, brake: false },
     touchButtons: { shift: false, space: false }
@@ -54,18 +54,30 @@ export function syncGameStateKeys() {
     GAME_STATE.keys.d = Boolean(inputSources.keyboard.d || inputSources.dpad.d);
     GAME_STATE.keys.shift = Boolean(inputSources.keyboard.shift || inputSources.touchButtons.shift);
     GAME_STATE.keys.space = Boolean(inputSources.keyboard.space || inputSources.touchButtons.space);
+    GAME_STATE.keys.handbrake = Boolean(inputSources.keyboard.handbrake);
 }
 
 let dpadResetFn = null;
 let cameraTouchId = null;
 
 let activeBrakeKeys = new Set();
-const HANDBRAKE_CODES = ['Space', 'ControlRight', 'ControlLeft', 'Numpad0', 'KeyB'];
+const ALT_HANDBRAKE_CODES = ['ControlRight', 'ControlLeft', 'Numpad0', 'KeyB'];
 const PREVENTED_GAMEPLAY_CODES = [
     'KeyW', 'KeyA', 'KeyS', 'KeyD',
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
     'Space', 'ControlRight', 'Numpad0', 'KeyB'
 ];
+
+export function clearJumpAndBrakeInput() {
+    activeBrakeKeys.clear();
+    inputSources.keyboard.space = false;
+    inputSources.keyboard.handbrake = false;
+    inputSources.touchButtons.space = false;
+    syncGameStateKeys();
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+        document.getElementById('btn-action-jump')?.classList?.remove('touch-active');
+    }
+}
 
 export function clearMovementInput() {
     activeBrakeKeys.clear();
@@ -75,6 +87,7 @@ export function clearMovementInput() {
     inputSources.keyboard.d = false;
     inputSources.keyboard.shift = false;
     inputSources.keyboard.space = false;
+    inputSources.keyboard.handbrake = false;
     inputSources.dpad.w = false;
     inputSources.dpad.a = false;
     inputSources.dpad.s = false;
@@ -90,6 +103,7 @@ export function clearMovementInput() {
     GAME_STATE.keys.d = false;
     GAME_STATE.keys.shift = false;
     GAME_STATE.keys.space = false;
+    GAME_STATE.keys.handbrake = false;
     GAME_STATE.joystickVector.x = 0;
     GAME_STATE.joystickVector.y = 0;
     GAME_STATE.joystickSprint = false;
@@ -275,11 +289,18 @@ export function bindInputControls(worldMap = {}) {
         if (code === 'KeyA' || code === 'ArrowLeft') inputSources.keyboard.a = true;
         if (code === 'KeyD' || code === 'ArrowRight') inputSources.keyboard.d = true;
         if (code === 'ShiftLeft' || code === 'ShiftRight') inputSources.keyboard.shift = true;
-        if (HANDBRAKE_CODES.includes(code)) {
-            activeBrakeKeys.add(code);
-            inputSources.keyboard.space = true;
-            syncGameStateKeys();
-            Player.jump(MultiplayerClient);
+        if (code === 'Space') {
+            if (!e.repeat) {
+                inputSources.keyboard.space = true;
+                syncGameStateKeys();
+                Player.jump(MultiplayerClient);
+            }
+        } else if (ALT_HANDBRAKE_CODES.includes(code)) {
+            if (!e.repeat) {
+                activeBrakeKeys.add(code);
+                inputSources.keyboard.handbrake = true;
+                syncGameStateKeys();
+            }
         } else {
             syncGameStateKeys();
         }
@@ -306,9 +327,12 @@ export function bindInputControls(worldMap = {}) {
         if (code === 'KeyA' || code === 'ArrowLeft') inputSources.keyboard.a = false;
         if (code === 'KeyD' || code === 'ArrowRight') inputSources.keyboard.d = false;
         if (code === 'ShiftLeft' || code === 'ShiftRight') inputSources.keyboard.shift = false;
-        if (HANDBRAKE_CODES.includes(code)) {
+        if (code === 'Space') {
+            inputSources.keyboard.space = false;
+            syncGameStateKeys();
+        } else if (ALT_HANDBRAKE_CODES.includes(code)) {
             activeBrakeKeys.delete(code);
-            inputSources.keyboard.space = activeBrakeKeys.size > 0;
+            inputSources.keyboard.handbrake = activeBrakeKeys.size > 0;
             syncGameStateKeys();
         } else {
             syncGameStateKeys();
