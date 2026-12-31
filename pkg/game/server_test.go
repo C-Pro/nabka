@@ -395,6 +395,62 @@ func TestPedestrianMovement(t *testing.T) {
 	}
 }
 
+func TestPedestrianBoundsAndSpeedClamp(t *testing.T) {
+	srv, baseURL := startTestServer(t, 5*time.Second)
+
+	p1 := connectWS(t, baseURL+"?username=runner")
+	defer p1.Close()
+	_, _ = readNextMsgSkipPolice(t, p1, time.Second)
+
+	p2 := connectWS(t, baseURL+"?username=observer")
+	defer p2.Close()
+	_, _ = readNextMsgSkipPolice(t, p2, time.Second)
+	_, _ = readNextMsgSkipPolice(t, p1, time.Second)
+
+	move := map[string]any{
+		"type": "move",
+		"mode": "pedestrian",
+		"x":    999.0,
+		"y":    0.5,
+		"z":    -999.0,
+		"vx":   60.0,
+		"vz":   80.0,
+		"yaw":  0.0,
+		"anim": "jump",
+	}
+	if err := sendMsgPack(t, p1, move); err != nil {
+		t.Fatalf("failed to send move: %v", err)
+	}
+
+	received, err := readMsgOfType(t, p2, TypeMove, 2*time.Second)
+	if err != nil {
+		t.Fatalf("observer failed to receive clamped move: %v", err)
+	}
+
+	rx, _ := received["x"].(float64)
+	rz, _ := received["z"].(float64)
+	rvx, _ := received["vx"].(float64)
+	rvz, _ := received["vz"].(float64)
+	if rx != 294.0 || rz != -170.0 {
+		t.Fatalf("expected broadcast coords clamped to (294, -170), got (%v, %v)", rx, rz)
+	}
+	if gotSpeed := math.Hypot(rvx, rvz); math.Abs(gotSpeed-MaxPedestrianSpeed) > 1e-5 {
+		t.Fatalf("expected broadcast speed clamped to %v, got %v (vx=%v, vz=%v)", MaxPedestrianSpeed, gotSpeed, rvx, rvz)
+	}
+
+	snap := srv.Hub().Snapshot()
+	u, ok := snap.Users["runner"]
+	if !ok {
+		t.Fatal("expected runner in hub snapshot")
+	}
+	if u.X != 294.0 || u.Z != -170.0 {
+		t.Fatalf("expected snapshot coords clamped to (294, -170), got (%v, %v)", u.X, u.Z)
+	}
+	if gotSpeed := math.Hypot(u.VX, u.VZ); math.Abs(gotSpeed-MaxPedestrianSpeed) > 1e-5 {
+		t.Fatalf("expected snapshot speed clamped to %v, got %v (vx=%v, vz=%v)", MaxPedestrianSpeed, gotSpeed, u.VX, u.VZ)
+	}
+}
+
 func TestDrivingMovement(t *testing.T) {
 	_, baseURL := startTestServer(t, 5*time.Second)
 

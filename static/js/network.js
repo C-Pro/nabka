@@ -1145,7 +1145,7 @@ export const MultiplayerClient = {
                 if (!seqRes.active) break;
 
                 if (GAME_STATE.keys) {
-                    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = false;
+                    GAME_STATE.keys.w = GAME_STATE.keys.a = GAME_STATE.keys.s = GAME_STATE.keys.d = GAME_STATE.keys.shift = GAME_STATE.keys.space = GAME_STATE.keys.handbrake = false;
                 }
                 if (GAME_STATE.joystickVector) {
                     GAME_STATE.joystickVector.x = 0;
@@ -1812,7 +1812,7 @@ export const MultiplayerClient = {
         if (GAME_STATE.inVehicle) {
             const car = GAME_STATE.inVehicle;
             const isBoostActive = Boolean(GAME_STATE.keys.shift || GAME_STATE.joystickSprint);
-            const isDrifting = (car.isDrifting !== undefined) ? Boolean(car.isDrifting) : (Math.abs(car.speed) > 7.5 && (GAME_STATE.keys.space || isBoostActive));
+            const isDrifting = (car.isDrifting !== undefined) ? Boolean(car.isDrifting) : (Math.abs(car.speed) > 7.5 && (GAME_STATE.keys.space || GAME_STATE.keys.handbrake || isBoostActive));
 
             const state = {
                 type: 'move',

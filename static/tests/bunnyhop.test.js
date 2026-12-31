@@ -2,17 +2,22 @@ import { describe, test, expect } from 'bun:test';
 import {
     WALK_SPEED,
     SPRINT_SPEED,
+    MAX_BUNNYHOP_SPEED,
+    JUMP_SPEED,
     AIR_MAX_WISHSPEED,
     AIR_ACCELERATE,
     CASUAL_AIR_BOOST_ACCEL,
     CASUAL_AIR_STEER_RATE,
     computeWishDirection,
     applyAirAcceleration,
-    applyCasualAirAcceleration
+    applyCasualAirAcceleration,
+    clampHorizontalSpeed
 } from '../js/bunnyhop.js';
 import { Player } from '../js/entities.js';
 import { GAME_STATE } from '../js/state.js';
-import { clearMovementInput } from '../js/input.js';
+import { bindInputControls, clearMovementInput } from '../js/input.js';
+import { PhysicsEngine } from '../js/physics.js';
+import { SoundManager } from '../js/audio.js';
 
 function createMockPart() {
     return { rotation: { x: 0, y: 0, z: 0 } };
@@ -20,6 +25,23 @@ function createMockPart() {
 
 function setupPlayerForUpdate(position, velocity) {
     const origTHREE = globalThis.THREE;
+    const origPosition = Player.position;
+    const origVelocity = Player.velocity;
+    const origGroup = Player.group;
+    const origHead = Player.head;
+    const origLeftArm = Player.leftArm;
+    const origRightArm = Player.rightArm;
+    const origLeftLeg = Player.leftLeg;
+    const origRightLeg = Player.rightLeg;
+    const origIsGrounded = Player.isGrounded;
+    const origIsSwimming = Player.isSwimming;
+    const origSwimBlend = Player.swimBlend;
+    const origEmoteTimer = Player.emoteTimer;
+    const origRotationY = Player.rotationY;
+    const origInVehicle = GAME_STATE.inVehicle;
+    const origCameraYaw = GAME_STATE.cameraYaw;
+    const origEncounter = GAME_STATE.activePoliceEncounter;
+
     globalThis.THREE = {
         Vector3: class {
             constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
@@ -46,17 +68,43 @@ function setupPlayerForUpdate(position, velocity) {
     Player.rotationY = 0;
     GAME_STATE.inVehicle = null;
     GAME_STATE.cameraYaw = 0;
+    GAME_STATE.activePoliceEncounter = null;
+    PhysicsEngine.clear();
     clearMovementInput();
     return () => {
         clearMovementInput();
-        Player.isSwimming = false;
-        Player.swimBlend = 0;
-        Player.isGrounded = true;
+        PhysicsEngine.clear();
+        Player.position = origPosition;
+        Player.velocity = origVelocity;
+        Player.group = origGroup;
+        Player.head = origHead;
+        Player.leftArm = origLeftArm;
+        Player.rightArm = origRightArm;
+        Player.leftLeg = origLeftLeg;
+        Player.rightLeg = origRightLeg;
+        Player.isGrounded = origIsGrounded;
+        Player.isSwimming = origIsSwimming;
+        Player.swimBlend = origSwimBlend;
+        Player.emoteTimer = origEmoteTimer;
+        Player.rotationY = origRotationY;
+        GAME_STATE.inVehicle = origInVehicle;
+        GAME_STATE.cameraYaw = origCameraYaw;
+        GAME_STATE.activePoliceEncounter = origEncounter;
         globalThis.THREE = origTHREE;
     };
 }
 
 describe('Bunny hop movement helpers', () => {
+    test('MAX_BUNNYHOP_SPEED is 1.5x sprint speed and clampHorizontalSpeed scales proportionally', () => {
+        expect(MAX_BUNNYHOP_SPEED).toBeCloseTo(SPRINT_SPEED * 1.5, 6);
+        expect(MAX_BUNNYHOP_SPEED).toBeCloseTo(21.75, 6);
+
+        const vel = { x: 30, z: -40 };
+        clampHorizontalSpeed(vel, MAX_BUNNYHOP_SPEED);
+        expect(Math.hypot(vel.x, vel.z)).toBeCloseTo(MAX_BUNNYHOP_SPEED, 6);
+        expect(vel.x / vel.z).toBeCloseTo(30 / -40, 6);
+    });
+
     test('computeWishDirection maps camera-relative keys onto a unit direction with analog magnitude', () => {
         const forward = computeWishDirection(1, 0, 0);
         expect(forward.x).toBeCloseTo(0, 6);
@@ -97,14 +145,13 @@ describe('Bunny hop movement helpers', () => {
         expect(fast.z).toBe(-20);
     });
 
-    test('proper strafing grows speed without a cap; fixed-yaw strafing saturates', () => {
+    test('proper strafing accelerates past sprint and caps at MAX_BUNNYHOP_SPEED; fixed-yaw strafing saturates below sprint', () => {
         const dt = 1 / 60;
 
         // Proper strafe: hold D while turning so the wish direction stays just ahead
         // of the velocity (projection below wishspeed by exactly one tick of accel).
         const velocity = { x: 0, z: -WALK_SPEED };
         let yaw = 0;
-        const samples = [];
         for (let i = 0; i < 3600; i++) {
             const speed = Math.hypot(velocity.x, velocity.z);
             const accelDelta = AIR_ACCELERATE * AIR_MAX_WISHSPEED * dt;
@@ -112,25 +159,19 @@ describe('Bunny hop movement helpers', () => {
                 ? Math.max(0, Math.min(1, (AIR_MAX_WISHSPEED - accelDelta) / speed))
                 : 0;
             const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
-            // Rotate velocity direction by +theta to get the optimal wish direction.
             const vLen = speed || 1;
             const vx = velocity.x / vLen;
             const vz = velocity.z / vLen;
-            // 2D rotation in (x, z) plane.
             const wishX = vx * cosTheta - vz * sinTheta;
             const wishZ = vz * cosTheta + vx * sinTheta;
-            // Hold D: wishDir = (cos yaw, -sin yaw).
             yaw = Math.atan2(-wishZ, wishX);
             const wish = computeWishDirection(0, 1, yaw);
             applyAirAcceleration(velocity, wish, AIR_MAX_WISHSPEED * wish.magnitude, AIR_ACCELERATE, dt);
-            if ((i + 1) % 600 === 0) samples.push(Math.hypot(velocity.x, velocity.z));
+            expect(Math.hypot(velocity.x, velocity.z)).toBeLessThanOrEqual(MAX_BUNNYHOP_SPEED + 1e-9);
         }
 
-        // Samples every 10s: speed grows like sqrt(t) with no ceiling.
-        expect(samples[0]).toBeGreaterThan(SPRINT_SPEED);
-        expect(samples[0]).toBeGreaterThan(30);
-        expect(samples[5]).toBeGreaterThan(80);
-        expect(samples[5]).toBeGreaterThan(samples[0]);
+        expect(Math.hypot(velocity.x, velocity.z)).toBeCloseTo(MAX_BUNNYHOP_SPEED, 5);
+        expect(Math.hypot(velocity.x, velocity.z)).toBeGreaterThan(SPRINT_SPEED);
 
         // Bad strafe: hold D with fixed camera yaw. Acceleration stops once the
         // velocity projection along the wish direction reaches wishspeed.
@@ -146,22 +187,26 @@ describe('Bunny hop movement helpers', () => {
         expect(bad.x).toBe(before);
     });
 
-    test('casual boost accelerates automatically from rest and grows linearly with no cap', () => {
+    test('casual boost ramps smoothly from rest to walk speed and caps at MAX_BUNNYHOP_SPEED', () => {
         const dt = 1 / 60;
         const velocity = { x: 0, z: 0 };
         const wish = computeWishDirection(1, 0, 0);
+
+        // Standing start ramps at baseSpeed (WALK_SPEED) instead of crawling at 3.5 m/s^2.
         applyCasualAirAcceleration(velocity, wish, dt, wish.magnitude);
-        expect(Math.hypot(velocity.x, velocity.z)).toBeCloseTo(CASUAL_AIR_BOOST_ACCEL * dt, 6);
+        expect(Math.hypot(velocity.x, velocity.z)).toBeCloseTo(WALK_SPEED * dt, 6);
         expect(velocity.z).toBeLessThan(0);
 
-        const samples = [];
+        for (let i = 0; i < 59; i++) {
+            applyCasualAirAcceleration(velocity, wish, dt, wish.magnitude);
+        }
+        expect(Math.hypot(velocity.x, velocity.z)).toBeGreaterThanOrEqual(WALK_SPEED - 0.1);
+
         for (let i = 0; i < 3600; i++) {
             applyCasualAirAcceleration(velocity, wish, dt, wish.magnitude);
-            if ((i + 1) % 600 === 0) samples.push(Math.hypot(velocity.x, velocity.z));
+            expect(Math.hypot(velocity.x, velocity.z)).toBeLessThanOrEqual(MAX_BUNNYHOP_SPEED + 1e-9);
         }
-        // Every 10s adds 35 m/s; no ceiling appears.
-        expect(samples[0]).toBeGreaterThan(30);
-        expect(samples[5]).toBeGreaterThan(samples[0] * 5);
+        expect(Math.hypot(velocity.x, velocity.z)).toBeCloseTo(MAX_BUNNYHOP_SPEED, 5);
     });
 
     test('casual boost turns velocity toward the held direction at a bounded rate', () => {
@@ -186,19 +231,24 @@ describe('Bunny hop movement helpers', () => {
 });
 
 describe('Player bunny hop integration', () => {
-    test('holding Space jumps again on every landing', () => {
+    test('holding Space re-jumps immediately on landing with no 1-frame grounded gap', () => {
         const cleanup = setupPlayerForUpdate({ x: 0, y: 0, z: 22 }, { x: 0, y: 0, z: 0 });
         try {
             GAME_STATE.keys.space = true;
-            let landings = 0;
+            let reJumps = 0;
+            let groundedFrames = 0;
             let peakY = 0;
+            let prevVy = 0;
             for (let i = 0; i < 180; i++) {
                 Player.update(1 / 60, new Map());
-                if (Player.isGrounded) landings++;
+                if (Player.isGrounded) groundedFrames++;
+                if (prevVy < 0 && Player.velocity.y > JUMP_SPEED - 0.5) reJumps++;
+                prevVy = Player.velocity.y;
                 peakY = Math.max(peakY, Player.position.y);
             }
             expect(peakY).toBeGreaterThan(0.5);
-            expect(landings).toBeGreaterThanOrEqual(2);
+            expect(reJumps).toBeGreaterThanOrEqual(2);
+            expect(groundedFrames).toBe(0);
         } finally {
             cleanup();
         }
@@ -221,49 +271,44 @@ describe('Player bunny hop integration', () => {
         }
     });
 
-    test('holding Space on ground keeps speed through repeated hops', () => {
+    test('holding Space on ground keeps speed through repeated hops without grounded frames', () => {
         const cleanup = setupPlayerForUpdate({ x: 0, y: 0, z: 22 }, { x: 0, y: 0, z: -WALK_SPEED });
         try {
             const dt = 1 / 60;
             Player.isGrounded = true;
             GAME_STATE.keys.space = true;
 
-            // First tick jumps from the ground and keeps the horizontal speed instead
-            // of letting ground movement overwrite it.
             Player.update(dt, new Map());
             expect(Player.isGrounded).toBe(false);
             expect(Player.velocity.y).toBeGreaterThan(9.3);
             const launchSpeed = Math.hypot(Player.velocity.x, Player.velocity.z);
             expect(launchSpeed).toBeCloseTo(WALK_SPEED, 6);
 
-            // No directional input while airborne: momentum stays untouched until landing.
-            let landed = false;
+            let reJumped = false;
+            let prevVy = Player.velocity.y;
             for (let i = 0; i < 120; i++) {
                 Player.update(dt, new Map());
-                if (Player.isGrounded) { landed = true; break; }
+                expect(Player.isGrounded).toBe(false);
+                if (prevVy < 0 && Player.velocity.y > JUMP_SPEED - 0.5) {
+                    reJumped = true;
+                    break;
+                }
+                prevVy = Player.velocity.y;
             }
-            expect(landed).toBe(true);
-            const landingSpeed = Math.hypot(Player.velocity.x, Player.velocity.z);
-            expect(landingSpeed).toBeCloseTo(launchSpeed, 6);
-
-            // Space is still held: the next tick hops again before ground friction or
-            // ground speed can touch the horizontal velocity.
-            Player.update(dt, new Map());
-            expect(Player.isGrounded).toBe(false);
-            expect(Player.velocity.y).toBeGreaterThan(9.3);
-            expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeCloseTo(landingSpeed, 6);
+            expect(reJumped).toBe(true);
+            expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeCloseTo(launchSpeed, 6);
         } finally {
             cleanup();
         }
     });
 
-    test('air strafing through Player.update accelerates past sprint speed', () => {
-        const cleanup = setupPlayerForUpdate({ x: 50, y: 1000, z: 0 }, { x: 0, y: 0, z: -WALK_SPEED });
+    test('air strafing through Player.update accelerates past sprint speed and caps at MAX_BUNNYHOP_SPEED', () => {
+        const cleanup = setupPlayerForUpdate({ x: 50, y: 2000, z: 0 }, { x: 0, y: 0, z: -WALK_SPEED });
         try {
             Player.isGrounded = false;
             GAME_STATE.keys.d = true;
             const dt = 1 / 60;
-            for (let i = 0; i < 300; i++) {
+            for (let i = 0; i < 600; i++) {
                 const speed = Math.hypot(Player.velocity.x, Player.velocity.z);
                 const accelDelta = AIR_ACCELERATE * AIR_MAX_WISHSPEED * dt;
                 const cosTheta = Math.max(0, Math.min(1, (AIR_MAX_WISHSPEED - accelDelta) / speed));
@@ -274,30 +319,215 @@ describe('Player bunny hop integration', () => {
                 const wishZ = vz * cosTheta + vx * sinTheta;
                 GAME_STATE.cameraYaw = Math.atan2(-wishZ, wishX);
                 Player.update(dt, new Map());
+                expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeLessThanOrEqual(MAX_BUNNYHOP_SPEED + 1e-9);
             }
             const finalSpeed = Math.hypot(Player.velocity.x, Player.velocity.z);
             expect(finalSpeed).toBeGreaterThan(SPRINT_SPEED);
+            expect(finalSpeed).toBeCloseTo(MAX_BUNNYHOP_SPEED, 5);
         } finally {
             cleanup();
         }
     });
 
-    test('holding Space + W auto-accelerates in air without turning the camera', () => {
+    test('holding Space + W auto-accelerates in air and caps at MAX_BUNNYHOP_SPEED', () => {
         const cleanup = setupPlayerForUpdate({ x: 50, y: 1000, z: 0 }, { x: 0, y: 0, z: -WALK_SPEED });
         try {
             Player.isGrounded = false;
             GAME_STATE.keys.space = true;
             GAME_STATE.keys.w = true;
-            for (let i = 0; i < 180; i++) {
+            for (let i = 0; i < 400; i++) {
                 Player.update(1 / 60, new Map());
+                expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeLessThanOrEqual(MAX_BUNNYHOP_SPEED + 1e-9);
             }
             const speed = Math.hypot(Player.velocity.x, Player.velocity.z);
-            expect(speed).toBeGreaterThan(WALK_SPEED + 9.5);
+            expect(speed).toBeCloseTo(MAX_BUNNYHOP_SPEED, 5);
             const dirX = Player.velocity.x / speed;
             const dirZ = Player.velocity.z / speed;
             expect(dirX).toBeLessThan(0.01);
             expect(dirZ).toBeCloseTo(-1, 2);
         } finally {
+            cleanup();
+        }
+    });
+
+    test('standing start with Space + W reaches walk speed in ~1s and caps at MAX_BUNNYHOP_SPEED', () => {
+        const cleanup = setupPlayerForUpdate({ x: 50, y: 1000, z: 0 }, { x: 0, y: 0, z: 0 });
+        try {
+            Player.isGrounded = false;
+            GAME_STATE.keys.space = true;
+            GAME_STATE.keys.w = true;
+            for (let i = 0; i < 60; i++) {
+                Player.update(1 / 60, new Map());
+            }
+            expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeGreaterThanOrEqual(WALK_SPEED - 0.1);
+            for (let i = 0; i < 420; i++) {
+                Player.update(1 / 60, new Map());
+            }
+            expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeCloseTo(MAX_BUNNYHOP_SPEED, 5);
+        } finally {
+            cleanup();
+        }
+    });
+
+    test('jumping and auto-hop are disabled in shallow and deep water', () => {
+        const origPlay = SoundManager.playActionSound;
+        let jumpSoundCalls = 0;
+        SoundManager.playActionSound = (type) => {
+            if (type === 'jump') jumpSoundCalls++;
+        };
+
+        try {
+            for (const pos of [
+                { x: -24, y: -1.628, z: 22 },
+                { x: -27, y: -1.5, z: 22 },
+                { x: -50, y: -2.6, z: 22 }
+            ]) {
+                const cleanup = setupPlayerForUpdate(pos, { x: 0, y: 0, z: 0 });
+                try {
+                    Player.isGrounded = true;
+                    Player.isSwimming = pos.x <= -50;
+                    Player.swimBlend = pos.x <= -50 ? 1 : 0;
+                    jumpSoundCalls = 0;
+
+                    Player.jump();
+                    expect(Player.velocity.y).toBe(0);
+                    expect(jumpSoundCalls).toBe(0);
+
+                    GAME_STATE.keys.space = true;
+                    GAME_STATE.keys.w = true;
+                    for (let i = 0; i < 60; i++) {
+                        Player.update(1 / 60, new Map());
+                    }
+                    expect(jumpSoundCalls).toBe(0);
+                    expect(Player.velocity.y).toBe(0);
+                    expect(Math.hypot(Player.velocity.x, Player.velocity.z)).toBeLessThanOrEqual(WALK_SPEED + 1e-6);
+                } finally {
+                    cleanup();
+                }
+            }
+        } finally {
+            SoundManager.playActionSound = origPlay;
+        }
+    });
+
+    test('jumping is still allowed on a pier above water', () => {
+        const cleanup = setupPlayerForUpdate({ x: -35, y: 0.3, z: 0 }, { x: 0, y: 0, z: 0 });
+        try {
+            PhysicsEngine.addBoxCollider(-35, 0, 20, 10, 0.3, true, 'pier', 0, -0.3, 'pier');
+            Player.isGrounded = true;
+            expect(Player.isInWater()).toBe(false);
+            Player.jump();
+            expect(Player.isGrounded).toBe(false);
+            expect(Player.velocity.y).toBeCloseTo(JUMP_SPEED, 6);
+        } finally {
+            cleanup();
+        }
+    });
+
+    test('collision substepping prevents tunneling and reconciles blocked velocity', () => {
+        const cleanup = setupPlayerForUpdate({ x: 50, y: 0.5, z: 0 }, { x: MAX_BUNNYHOP_SPEED, y: 0, z: 0 });
+        try {
+            PhysicsEngine.addBoxCollider(51.2, 0, 1.0, 20, 5.0, false, 'wall', 0, 0, 'wall');
+            Player.isGrounded = false;
+            GAME_STATE.keys.space = true;
+            GAME_STATE.keys.d = true;
+            // With dt=0.05 at 21.75 m/s a single step moves 1.0875m, enough to jump past thin walls without substepping.
+            Player.update(0.05, new Map());
+            expect(Player.position.x).toBeLessThan(50.7);
+            expect(Math.abs(Player.velocity.x)).toBeLessThan(MAX_BUNNYHOP_SPEED * 0.5);
+
+            // Second frame pressed directly into the wall drops velocity to 0 instead of accumulating phantom speed.
+            Player.velocity.x = MAX_BUNNYHOP_SPEED;
+            Player.update(0.05, new Map());
+            expect(Player.position.x).toBeLessThan(50.7);
+            expect(Math.abs(Player.velocity.x)).toBeLessThan(1.0);
+        } finally {
+            cleanup();
+        }
+    });
+
+    test('map boundary clamp zeroes outward velocity', () => {
+        const cleanup = setupPlayerForUpdate({ x: 293.9, y: 0.5, z: 0 }, { x: MAX_BUNNYHOP_SPEED, y: 0, z: 0 });
+        try {
+            Player.isGrounded = false;
+            GAME_STATE.keys.space = true;
+            GAME_STATE.keys.d = true;
+            Player.update(1 / 60, new Map());
+            expect(Player.position.x).toBeCloseTo(294, 6);
+            expect(Player.velocity.x).toBe(0);
+        } finally {
+            cleanup();
+        }
+    });
+
+    test('active police encounter stops mid-air bunny-hop drift', () => {
+        const cleanup = setupPlayerForUpdate({ x: 50, y: 10, z: 0 }, { x: 0, y: 0, z: -MAX_BUNNYHOP_SPEED });
+        try {
+            Player.isGrounded = false;
+            GAME_STATE.activePoliceEncounter = { encounter_id: 'enc_1', stage: 'opening' };
+            Player.update(1 / 60, new Map());
+            expect(Player.velocity.x).toBe(0);
+            expect(Player.velocity.z).toBe(0);
+        } finally {
+            cleanup();
+        }
+    });
+
+    test('ControlLeft and KeyB activate handbrake without setting space or jumping', () => {
+        const origDocument = globalThis.document;
+        const origWindow = globalThis.window;
+        const origConnected = GAME_STATE.isConnected;
+        const listeners = {};
+        const cleanup = setupPlayerForUpdate({ x: 0, y: 0, z: 22 }, { x: 0, y: 0, z: 0 });
+        try {
+            GAME_STATE.isConnected = true;
+            globalThis.document = {
+                documentElement: { style: { setProperty: () => {} } },
+                activeElement: null,
+                getElementById: () => null,
+                querySelectorAll: () => [],
+                addEventListener: () => {},
+                removeEventListener: () => {}
+            };
+            globalThis.window = {
+                innerWidth: 1280,
+                innerHeight: 720,
+                addEventListener: (ev, fn) => {
+                    listeners[ev] = listeners[ev] || [];
+                    listeners[ev].push(fn);
+                },
+                removeEventListener: () => {}
+            };
+            bindInputControls();
+
+            const dispatch = (ev, code, extra = {}) => {
+                for (const fn of listeners[ev] || []) {
+                    fn({ code, preventDefault: () => {}, stopPropagation: () => {}, ...extra });
+                }
+            };
+
+            dispatch('keydown', 'ControlLeft');
+            expect(GAME_STATE.keys.handbrake).toBe(true);
+            expect(GAME_STATE.keys.space).toBe(false);
+            expect(Player.isGrounded).toBe(true);
+            expect(Player.velocity.y).toBe(0);
+
+            dispatch('keydown', 'KeyB');
+            dispatch('keyup', 'ControlLeft');
+            expect(GAME_STATE.keys.handbrake).toBe(true);
+            dispatch('keyup', 'KeyB');
+            expect(GAME_STATE.keys.handbrake).toBe(false);
+
+            dispatch('keydown', 'Space');
+            expect(GAME_STATE.keys.space).toBe(true);
+            expect(Player.isGrounded).toBe(false);
+            expect(Player.velocity.y).toBeCloseTo(JUMP_SPEED, 6);
+            dispatch('keyup', 'Space');
+            expect(GAME_STATE.keys.space).toBe(false);
+        } finally {
+            GAME_STATE.isConnected = origConnected;
+            globalThis.document = origDocument;
+            globalThis.window = origWindow;
             cleanup();
         }
     });

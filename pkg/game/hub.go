@@ -138,6 +138,7 @@ type Hub struct {
 	sessions       map[string]*userSession
 	sessionTTL     time.Duration
 	allowedCars    map[string]struct{}
+	playerBounds   worldBoundsRect
 	fortress       fortressCoords
 	cannonCooldown time.Duration
 	lastCannonFire map[string]time.Time
@@ -220,6 +221,7 @@ func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars
 		sessions:       make(map[string]*userSession),
 		sessionTTL:     defaultSessionTTL,
 		allowedCars:    allowedMap,
+		playerBounds:   worldCfg.playerBounds,
 		fortress:       worldCfg.fortress,
 		cannonCooldown: 2 * time.Second,
 		lastCannonFire: make(map[string]time.Time),
@@ -845,6 +847,16 @@ func (h *Hub) run() {
 					// Keep detained player pinned at the fine-stop position until the encounter resolves
 					continue
 				}
+
+				if h.playerBounds.maxX > h.playerBounds.minX && h.playerBounds.maxZ > h.playerBounds.minZ {
+					clampedX := math.Max(h.playerBounds.minX, math.Min(h.playerBounds.maxX, c.move.X))
+					clampedZ := math.Max(h.playerBounds.minZ, math.Min(h.playerBounds.maxZ, c.move.Z))
+					if clampedX != c.move.X || clampedZ != c.move.Z {
+						c.move.X = clampedX
+						c.move.Z = clampedZ
+					}
+				}
+				c.data, _ = msgpack.Marshal(c.move)
 
 				// If user was previously driving a car, release that car as parked
 				var prevCar *CarState

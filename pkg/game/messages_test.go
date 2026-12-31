@@ -117,6 +117,51 @@ func TestPedestrianMoveValidation(t *testing.T) {
 	if _, err := ParsePedestrianMove(b, "vasya"); err == nil {
 		t.Fatal("expected error for NaN coordinate, got nil")
 	}
+
+	// Velocity within MaxPedestrianSpeed is preserved
+	withinCap := map[string]any{
+		"type": "move",
+		"mode": "pedestrian",
+		"x":    1.0,
+		"y":    0.0,
+		"z":    2.0,
+		"vx":   12.0,
+		"vz":   -16.0, // hypot = 20.0 <= 21.75
+		"yaw":  0.0,
+		"anim": "jump",
+	}
+	b, _ = msgpack.Marshal(withinCap)
+	out, err = ParsePedestrianMove(b, "vasya")
+	if err != nil {
+		t.Fatalf("unexpected parse error for velocity within cap: %v", err)
+	}
+	if math.Abs(out.VX-12.0) > 1e-9 || math.Abs(out.VZ+16.0) > 1e-9 {
+		t.Fatalf("expected velocity (12, -16) preserved, got (%v, %v)", out.VX, out.VZ)
+	}
+
+	// Velocity above MaxPedestrianSpeed is clamped proportionally preserving direction
+	overCap := map[string]any{
+		"type": "move",
+		"mode": "pedestrian",
+		"x":    1.0,
+		"y":    0.0,
+		"z":    2.0,
+		"vx":   30.0,
+		"vz":   -40.0, // hypot = 50.0 > 21.75
+		"yaw":  0.0,
+		"anim": "jump",
+	}
+	b, _ = msgpack.Marshal(overCap)
+	out, err = ParsePedestrianMove(b, "vasya")
+	if err != nil {
+		t.Fatalf("unexpected parse error for excessive velocity: %v", err)
+	}
+	if gotSpeed := math.Hypot(out.VX, out.VZ); math.Abs(gotSpeed-MaxPedestrianSpeed) > 1e-6 {
+		t.Fatalf("expected clamped speed %v, got %v (vx=%v, vz=%v)", MaxPedestrianSpeed, gotSpeed, out.VX, out.VZ)
+	}
+	if math.Abs(out.VX/out.VZ-(-0.75)) > 1e-6 {
+		t.Fatalf("expected clamped velocity to preserve direction, got (%v, %v)", out.VX, out.VZ)
+	}
 }
 
 func TestDrivingMoveValidation(t *testing.T) {
