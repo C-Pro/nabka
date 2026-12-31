@@ -30,6 +30,7 @@ export const World = {
     npcs: [],
     seagulls: [],
     distantTankers: [],
+    godzilla: null,
     worldLabels: [],
     landmarkGroups: [],
     stallGroups: [],
@@ -152,6 +153,7 @@ export const World = {
         this.interactables = [];
         this.seagulls = [];
         this.distantTankers = [];
+        this.godzilla = null;
         this.fishes = [];
         this.jellyfish = [];
         this.starfish = [];
@@ -333,6 +335,7 @@ export const World = {
         this.buildPromenadeProps(worldMap ? worldMap.props : null);
         this.registerPOIInteractables(worldMap);
         this.buildVladivostokSopkiAndBayHorizon(worldMap);
+        this.buildGodzilla(worldMap && worldMap.godzilla ? worldMap.godzilla : null);
         this.initSeagullsAndDriftParticles();
         this.initStreetLightPool(4);
     },
@@ -1279,6 +1282,87 @@ export const World = {
         });
     },
 
+    buildGodzilla(spec = null) {
+        const config = spec && typeof spec === 'object' ? spec : {};
+        const x = Number.isFinite(Number(config.x)) ? Number(config.x) : -112;
+        const z = Number.isFinite(Number(config.z)) ? Number(config.z) : -40;
+        const scale = Number.isFinite(Number(config.scale)) && Number(config.scale) > 0 ? Number(config.scale) : 1;
+        const speed = Number.isFinite(Number(config.speed)) ? Number(config.speed) : 1.15;
+        const dir = Number(config.dir) < 0 ? -1 : 1;
+        const group = ModelLoader.instantiate('models/godzilla.glb', () => ModelBuilders.godzilla());
+
+        group.position.set(x, getSeabedHeightAt(x, z), z);
+        group.scale.setScalar(scale);
+        group.rotation.y = dir > 0 ? 0 : Math.PI;
+        group.userData = {
+            ...group.userData,
+            editorCategory: 'godzilla',
+            editorId: 'godzilla',
+            configRef: config
+        };
+        this.scene.add(group);
+
+        const tail = [];
+        for (let i = 0; i < 6; i++) {
+            const segment = group.getObjectByName(`tail_${i}`);
+            if (segment) tail.push(segment);
+        }
+
+        this.godzilla = {
+            group,
+            config,
+            speed,
+            dir,
+            x,
+            minZ: -160,
+            maxZ: 160,
+            parts: {
+                head: group.getObjectByName('headPivot'),
+                jaw: group.getObjectByName('jawPivot'),
+                leftArm: group.getObjectByName('leftArm'),
+                rightArm: group.getObjectByName('rightArm'),
+                leftLeg: group.getObjectByName('leftLeg'),
+                rightLeg: group.getObjectByName('rightLeg'),
+                tail
+            }
+        };
+    },
+
+    updateGodzilla(time, dt) {
+        const entity = this.godzilla;
+        if (!entity || !entity.group) return;
+        const group = entity.group;
+        const parts = entity.parts;
+
+        group.position.z += entity.dir * entity.speed * dt;
+        if (group.position.z > entity.maxZ) {
+            group.position.z = entity.maxZ;
+            entity.dir = -1;
+        } else if (group.position.z < entity.minZ) {
+            group.position.z = entity.minZ;
+            entity.dir = 1;
+        }
+        group.position.y = getSeabedHeightAt(group.position.x, group.position.z) + Math.abs(Math.sin(time * 1.6)) * 0.25;
+        group.rotation.y = entity.dir > 0 ? 0 : Math.PI;
+        group.rotation.z = Math.sin(time * 0.7) * 0.018;
+        group.rotation.x = Math.sin(time * 0.9) * 0.012;
+
+        if (parts.head) {
+            parts.head.rotation.y = Math.sin(time * 0.5) * 0.18;
+            parts.head.rotation.x = Math.sin(time * 0.65) * 0.06;
+        }
+        if (parts.jaw) {
+            parts.jaw.rotation.x = Math.max(0, Math.sin(time * 0.42)) * 0.42;
+        }
+        if (parts.leftArm) parts.leftArm.rotation.x = 0.55 + Math.sin(time * 1.1) * 0.16;
+        if (parts.rightArm) parts.rightArm.rotation.x = 0.55 - Math.sin(time * 1.1) * 0.16;
+        if (parts.leftLeg) parts.leftLeg.rotation.x = Math.sin(time * 1.6) * 0.28;
+        if (parts.rightLeg) parts.rightLeg.rotation.x = -Math.sin(time * 1.6) * 0.28;
+        parts.tail.forEach((segment, index) => {
+            segment.rotation.y = Math.sin(time * 1.4 - index * 0.55) * (0.13 + index * 0.03);
+        });
+    },
+
     initSeagullsAndDriftParticles() {
         for (let i = 0; i < 26; i++) {
             const bird = ModelLoader.instantiate('models/seagull.glb', () => ModelBuilders.seagull());
@@ -2063,6 +2147,8 @@ export const World = {
             if (ship.group.position.z < -210) ship.dir = 1;
             ship.group.rotation.y = ship.dir > 0 ? 0 : Math.PI;
         });
+
+        this.updateGodzilla(time, dt);
 
         updatePromenadeNPCs({
             npcs: this.npcs,

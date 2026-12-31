@@ -381,6 +381,7 @@ function installMockThree() {
     }
 
     class CylinderGeometry extends BufferGeometry {}
+    class ConeGeometry extends BufferGeometry {}
     class SphereGeometry extends BufferGeometry {}
     class PlaneGeometry extends BufferGeometry {}
     class BoxGeometry extends BufferGeometry {}
@@ -434,6 +435,7 @@ function installMockThree() {
         BufferGeometry,
         BufferAttribute,
         CylinderGeometry,
+        ConeGeometry,
         SphereGeometry,
         PlaneGeometry,
         BoxGeometry,
@@ -705,6 +707,55 @@ describe('GLB 2.0 Exporter & Loader Interoperability', () => {
         }
     });
 
+    test('godzilla.glb and fallback builder expose animation rig, and World patrols it in the sea', async () => {
+        const file = join(MODELS_DIR, 'godzilla.glb');
+        expect(existsSync(file)).toBe(true);
+        const buf = readFileSync(file);
+        const model = await parseGLB(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        expect(model.getObjectByName('godzilla')).toBeTruthy();
+        for (const node of ['headPivot', 'jawPivot', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg', 'tail_0', 'tail_5']) {
+            expect(model.getObjectByName(node)).toBeTruthy();
+        }
+        expect(model.userData.boundingBox.height).toBeGreaterThan(20);
+        expect(model.userData.boundingBox.minY).toBeGreaterThanOrEqual(-0.02);
+
+        const { ModelBuilders } = await import('../js/models.js');
+        const fallback = ModelBuilders.godzilla();
+        for (const node of ['headPivot', 'jawPivot', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg', 'tail_0', 'tail_5']) {
+            expect(fallback.getObjectByName(node)).toBeTruthy();
+        }
+
+        const { World } = await import('../js/world.js');
+        const { getSeabedHeightAt } = await import('../js/physics.js');
+        const originalScene = World.scene;
+        const originalGodzilla = World.godzilla;
+        const cacheKey = 'models/godzilla.glb';
+        const hadCache = ModelLoader.cache.has(cacheKey);
+        const previousCache = ModelLoader.cache.get(cacheKey);
+        try {
+            ModelLoader.cache.set(cacheKey, model);
+            World.scene = new globalThis.THREE.Scene();
+            World.buildGodzilla({ x: -112, z: 158.8, scale: 1, speed: 4, dir: 1 });
+            const entity = World.godzilla;
+            expect(entity).toBeTruthy();
+            expect(entity.group.parent).toBe(World.scene);
+            expect(entity.group.position.x).toBe(-112);
+            expect(entity.group.position.y).toBeCloseTo(getSeabedHeightAt(-112, 158.8), 3);
+            World.updateGodzilla(1.5, 0.5);
+            expect(entity.group.position.z).toBe(160);
+            expect(entity.dir).toBe(-1);
+            expect(entity.group.rotation.y).toBe(Math.PI);
+            World.updateGodzilla(2.0, 0.25);
+            expect(entity.group.position.z).toBeLessThan(160);
+            expect(entity.group.position.y).toBeGreaterThanOrEqual(getSeabedHeightAt(-112, entity.group.position.z));
+        } finally {
+            World.scene = originalScene;
+            World.godzilla = originalGodzilla;
+            if (hadCache) ModelLoader.cache.set(cacheKey, previousCache);
+            else ModelLoader.cache.delete(cacheKey);
+        }
+    });
+
     test('procedural underwater fallbacks preserve animation nodes', async () => {
         const { ModelBuilders } = await import('../js/models.js');
         for (const species of ['fish_kambala', 'fish_terpug', 'fish_okun']) {
@@ -812,6 +863,8 @@ describe('GLB 2.0 Exporter & Loader Interoperability', () => {
         for (const prop of worldMap.props) {
             checkModelRef(prop.model);
         }
+        expect(worldMap.godzilla).toBeTruthy();
+        checkModelRef('models/godzilla.glb');
     });
 
     test('computes local 3D boundingBox on model load from GLB geometry for all models', async () => {
