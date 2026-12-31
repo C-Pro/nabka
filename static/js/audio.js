@@ -1441,6 +1441,57 @@ export const SoundManager = {
         }
     },
 
+    playFireworks() {
+        const gs = getGameState();
+        if (!this.initialized || !this.ctx) {
+            return { status: 'uninitialized' };
+        }
+        if (!gs.sfxEnabled) {
+            return { status: 'muted' };
+        }
+        if (this.ctx.state !== 'running') {
+            return { status: 'suspended', contextState: this.ctx.state };
+        }
+        try {
+            const now = this.ctx.currentTime || 0;
+            const pops = 6;
+            for (let i = 0; i < pops; i++) {
+                const t = now + i * 0.38 + Math.random() * 0.12;
+
+                const osc = this.ctx.createOscillator();
+                const oscGain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(150 + Math.random() * 70, t);
+                osc.frequency.exponentialRampToValueAtTime(42, t + 0.32);
+                oscGain.gain.setValueAtTime(0.0001, t);
+                oscGain.gain.exponentialRampToValueAtTime(0.22, t + 0.02);
+                oscGain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+                osc.connect(oscGain);
+                oscGain.connect(this.masterGain);
+                osc.start(t);
+                osc.stop(t + 0.45);
+
+                const src = this.ctx.createBufferSource();
+                src.buffer = this.createNoiseBuffer('white', 0.28);
+                const filter = this.ctx.createBiquadFilter();
+                filter.type = 'highpass';
+                filter.frequency.setValueAtTime(800 + Math.random() * 500, t);
+                const noiseGain = this.ctx.createGain();
+                noiseGain.gain.setValueAtTime(0.18, t);
+                noiseGain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+                src.connect(filter);
+                filter.connect(noiseGain);
+                noiseGain.connect(this.masterGain);
+                src.start(t);
+                src.stop(t + 0.3);
+            }
+            return { status: 'played' };
+        } catch (e) {
+            console.warn('Failed to play fireworks sound:', e);
+            return { status: 'error', error: e };
+        }
+    },
+
     playCannonShotWithRetry(maxWaitMs = 30000) {
         const res = this.playCannonShot();
         if (res && (res.status === 'played' || res.status === 'played_fallback' || res.status === 'muted')) {

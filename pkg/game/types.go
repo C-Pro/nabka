@@ -40,6 +40,7 @@ const (
 	TypePong                  = "pong"
 	TypeCannonFire            = "cannon_fire"
 	TypeCannonShot            = "cannon_shot"
+	TypeNewYear               = "new_year"
 	TypeBalanceUpdate         = "balance_update"
 	TypePoliceState           = "police_state"
 	TypePoliceEncounterStart  = "police_encounter_start"
@@ -238,6 +239,13 @@ type OutboundCannonShotMsg struct {
 	Type   string `msgpack:"type"`
 	User   string `msgpack:"user,omitempty"`
 	Reason string `msgpack:"reason"`
+}
+
+// OutboundNewYearMsg broadcasts the arrival of New Year's midnight in one UTC offset zone.
+type OutboundNewYearMsg struct {
+	Type        string `msgpack:"type"`
+	OffsetHours int    `msgpack:"offset_hours"`
+	Year        int    `msgpack:"year"`
 }
 
 // OutboundBalanceUpdateMsg notifies clients of an authoritative wallet change.

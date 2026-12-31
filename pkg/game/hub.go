@@ -91,6 +91,10 @@ type cmdTickNoon struct {
 	result chan bool
 }
 
+type cmdTickNewYear struct {
+	result chan bool
+}
+
 type cmdSetNowFunc struct {
 	fn     func() time.Time
 	result chan struct{}
@@ -143,6 +147,7 @@ type Hub struct {
 	cannonCooldown time.Duration
 	lastCannonFire map[string]time.Time
 	noonFiredDate  string
+	newYearFired   map[string]struct{}
 	nowFunc        func() time.Time
 	police         *PoliceManager
 	simAutoTick    bool
@@ -179,6 +184,7 @@ func nextVladivostokNoonDelay(now time.Time) time.Duration {
 func NewHub(parentCtx context.Context, allowedCars ...string) *Hub {
 	return newHub(parentCtx, nil, allowedCars...)
 }
+
 func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars ...string) *Hub {
 	ctx, cancel := context.WithCancel(parentCtx)
 	worldCfg := loadWorldMapConfig()
@@ -225,6 +231,7 @@ func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars
 		fortress:       worldCfg.fortress,
 		cannonCooldown: 2 * time.Second,
 		lastCannonFire: make(map[string]time.Time),
+		newYearFired:   make(map[string]struct{}),
 		police:         pm,
 		simAutoTick:    true,
 		cmdCh:          make(chan hubCmd, 2048),
@@ -491,6 +498,47 @@ func (h *Hub) evaluateNoonTransition(now time.Time) bool {
 	return true
 }
 
+// TickNewYear evaluates whether a New Year midnight transition is due and
+// broadcasts it. Returns true if an event was broadcast.
+func (h *Hub) TickNewYear() bool {
+	res := make(chan bool, 1)
+	select {
+	case h.cmdCh <- &cmdTickNewYear{result: res}:
+		select {
+		case fired := <-res:
+			return fired
+		case <-h.ctx.Done():
+			return false
+		}
+	case <-h.ctx.Done():
+		return false
+	}
+}
+
+// fireNewYearDueLocked broadcasts the New Year event whose zone midnight is due
+// at now, deduplicating by (year, offset). Must be called from the actor loop.
+func (h *Hub) fireNewYearDueLocked(now time.Time) bool {
+	offset, year, ok := currentNewYearEvent(now, newYearGraceWindow)
+	if !ok {
+		return false
+	}
+	key := newYearEventKey(year, offset)
+	if _, done := h.newYearFired[key]; done {
+		return false
+	}
+	h.newYearFired[key] = struct{}{}
+	msg, err := msgpack.Marshal(OutboundNewYearMsg{
+		Type:        TypeNewYear,
+		OffsetHours: offset,
+		Year:        year,
+	})
+	if err != nil {
+		return false
+	}
+	h.broadcastData(msg, nil)
+	return true
+}
+
 func (h *Hub) now() time.Time {
 	if h.nowFunc != nil {
 		return h.nowFunc()
@@ -516,6 +564,9 @@ func (h *Hub) run() {
 
 	noonTimer := time.NewTimer(nextVladivostokNoonDelay(h.now()))
 	defer noonTimer.Stop()
+
+	newYearTimer := time.NewTimer(nextNewYearDelay(h.now(), h.newYearFired))
+	defer newYearTimer.Stop()
 
 	for {
 		select {
@@ -556,6 +607,11 @@ func (h *Hub) run() {
 				h.broadcastData(noonMsg, nil)
 			}
 			noonTimer.Reset(nextVladivostokNoonDelay(h.now()))
+
+		case <-newYearTimer.C:
+			now := h.now()
+			h.fireNewYearDueLocked(now)
+			newYearTimer.Reset(nextNewYearDelay(now, h.newYearFired))
 
 		case cmd := <-h.cmdCh:
 			switch c := cmd.(type) {
@@ -1231,10 +1287,29 @@ func (h *Hub) run() {
 				}
 				c.result <- fired
 
+			case *cmdTickNewYear:
+				now := h.now()
+				fired := h.fireNewYearDueLocked(now)
+				if !newYearTimer.Stop() {
+					select {
+					case <-newYearTimer.C:
+					default:
+					}
+				}
+				newYearTimer.Reset(nextNewYearDelay(now, h.newYearFired))
+				c.result <- fired
+
 			case *cmdSetNowFunc:
 				h.nowFunc = c.fn
 				noonTimer.Stop()
 				noonTimer.Reset(nextVladivostokNoonDelay(h.now()))
+				if !newYearTimer.Stop() {
+					select {
+					case <-newYearTimer.C:
+					default:
+					}
+				}
+				newYearTimer.Reset(nextNewYearDelay(h.now(), h.newYearFired))
 				close(c.result)
 
 			case *cmdCannonFire:

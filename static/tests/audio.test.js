@@ -695,6 +695,22 @@ describe('SoundManager MP3 Audio Engine', () => {
         expect(mockCtx.resume).toHaveBeenCalled();
     });
 
+    test('playFireworks synthesizes bursts and returns played status', () => {
+        const oscCallsBefore = mockCtx.createOscillator.mock.calls.length;
+        const srcCallsBefore = mockCtx.createBufferSource.mock.calls.length;
+        const res = SoundManager.playFireworks();
+        expect(res.status).toBe('played');
+        expect(mockCtx.createOscillator.mock.calls.length).toBeGreaterThan(oscCallsBefore);
+        expect(mockCtx.createBufferSource.mock.calls.length).toBeGreaterThan(srcCallsBefore);
+    });
+
+    test('playFireworks respects muted sfx', () => {
+        GAME_STATE.sfxEnabled = false;
+        expect(SoundManager.playFireworks().status).toBe('muted');
+        expect(SoundManager.playFireworks().status).toBe('muted');
+        GAME_STATE.sfxEnabled = true;
+    });
+
     test('playCannonShotWithRetry binds touchend and pointerup for mobile activation', () => {
         mockCtx.state = 'suspended';
         const listeners = [];

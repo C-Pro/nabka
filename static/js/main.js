@@ -1,4 +1,6 @@
 import { updateChristmas } from './christmas.js';
+import { updateFireworks } from './fireworks.js';
+import { NewYearScheduler } from './new-year.js';
 import { smoothingAlpha } from './vehicle-motion.js';
 import { GAME_STATE, DEFAULT_WALK_PITCH, loadGameData } from './state.js';
 import { World } from './world.js';
@@ -16,6 +18,7 @@ const pageOpenedAt = Date.now();
 const handledNoonDates = new Set();
 let activeWorldMap = {};
 let activeNoonScheduler = null;
+let activeNewYearScheduler = null;
 
 export function getActiveNoonScheduler() {
     return activeNoonScheduler;
@@ -25,6 +28,17 @@ export function disposeNoonScheduler() {
     if (activeNoonScheduler) {
         activeNoonScheduler.dispose();
         activeNoonScheduler = null;
+    }
+}
+
+export function getActiveNewYearScheduler() {
+    return activeNewYearScheduler;
+}
+
+export function disposeNewYearScheduler() {
+    if (activeNewYearScheduler) {
+        activeNewYearScheduler.dispose();
+        activeNewYearScheduler = null;
     }
 }
 
@@ -188,6 +202,7 @@ function gameLoop() {
     }
 
     updateChristmas(GAME_STATE.christmas, World.scene, activeWorldMap, elapsed, Player.position);
+    updateFireworks(World.scene, dt);
     World.animateEnvironment(elapsed, dt, Player.position);
     updateThirdPersonCamera(dt);
     World.updateUnderwaterAtmosphere(World.camera, Player);
@@ -305,6 +320,17 @@ export async function startApp() {
         }
     });
     activeNoonScheduler.start();
+
+    disposeNewYearScheduler();
+    activeNewYearScheduler = new NewYearScheduler({
+        pageOpenedAt,
+        firedEvents: MultiplayerClient.handledNewYearEvents,
+        shouldRun: () => !GAME_STATE.isConnected || MultiplayerClient.isLocalBridge,
+        onAnnounce: (event) => {
+            MultiplayerClient.celebrateNewYear({ offset_hours: event.offsetHours, year: event.year });
+        }
+    });
+    activeNewYearScheduler.start();
 
     World.warmupShaders?.();
     gameLoop();
