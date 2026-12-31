@@ -90,8 +90,8 @@ docker run -d -p 8080:8080 --name nabka nabka:latest
 | **Chat** | `Enter` to open/send, `ESC` to close |
 
 ### Touch & Mobile
-- Virtual joystick on bottom-left for walking, swimming, and steering.
-- On-screen touch buttons for jumping, accelerating, reversing, handbraking, interactions, and camera toggle.
+- Use the bottom-right D-pad to walk, swim, and steer. Hold an arrow for a single direction, or slide across the pad to change direction and move diagonally. Return to the center or lift your thumb to stop directional input.
+- Use the bottom-left buttons for actions and the pedals for acceleration, braking, and reversing.
 
 ---
 
