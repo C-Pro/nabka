@@ -158,6 +158,60 @@ function installMockThree() {
         }
     }
 
+    class Matrix4 {
+        constructor() {
+            this.elements = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        }
+        fromArray(arr) {
+            this.elements = arr.slice();
+            return this;
+        }
+        decompose(position, quaternion, scale) {
+            const e = this.elements;
+            let sx = Math.hypot(e[0], e[1], e[2]);
+            const sy = Math.hypot(e[4], e[5], e[6]);
+            const sz = Math.hypot(e[8], e[9], e[10]);
+            const det = e[0] * (e[5] * e[10] - e[6] * e[9])
+                - e[4] * (e[1] * e[10] - e[2] * e[9])
+                + e[8] * (e[1] * e[6] - e[2] * e[5]);
+            if (det < 0) sx = -sx;
+            position.set(e[12], e[13], e[14]);
+            scale.set(sx, sy, sz);
+            const m11 = e[0] / sx, m12 = e[4] / sy, m13 = e[8] / sz;
+            const m21 = e[1] / sx, m22 = e[5] / sy, m23 = e[9] / sz;
+            const m31 = e[2] / sx, m32 = e[6] / sy, m33 = e[10] / sz;
+            const trace = m11 + m22 + m33;
+            let qx, qy, qz, qw;
+            if (trace > 0) {
+                const s = 0.5 / Math.sqrt(trace + 1.0);
+                qw = 0.25 / s;
+                qx = (m32 - m23) * s;
+                qy = (m13 - m31) * s;
+                qz = (m21 - m12) * s;
+            } else if (m11 > m22 && m11 > m33) {
+                const s = 2.0 * Math.sqrt(1.0 + m11 - m22 - m33);
+                qw = (m32 - m23) / s;
+                qx = 0.25 * s;
+                qy = (m12 + m21) / s;
+                qz = (m13 + m31) / s;
+            } else if (m22 > m33) {
+                const s = 2.0 * Math.sqrt(1.0 + m22 - m11 - m33);
+                qw = (m13 - m31) / s;
+                qx = (m12 + m21) / s;
+                qy = 0.25 * s;
+                qz = (m23 + m32) / s;
+            } else {
+                const s = 2.0 * Math.sqrt(1.0 + m33 - m11 - m22);
+                qw = (m21 - m12) / s;
+                qx = (e[2] / sx + e[8] / sz) / s;
+                qy = (e[6] / sy + e[9] / sz) / s;
+                qz = 0.25 * s;
+            }
+            quaternion.set(qx, qy, qz, qw);
+            return this;
+        }
+    }
+
     class Object3D {
         constructor() {
             this.name = '';
@@ -200,6 +254,14 @@ function installMockThree() {
                 if (!o) continue;
                 o.parent = this;
                 this.children.push(o);
+            }
+            return this;
+        }
+        remove(obj) {
+            const idx = this.children.indexOf(obj);
+            if (idx >= 0) {
+                this.children.splice(idx, 1);
+                obj.parent = null;
             }
             return this;
         }
@@ -253,6 +315,12 @@ function installMockThree() {
         getX(i) { return this.array[i * this.itemSize]; }
         getY(i) { return this.array[i * this.itemSize + 1]; }
         getZ(i) { return this.array[i * this.itemSize + 2]; }
+        setXYZ(i, x, y, z) {
+            this.array[i * this.itemSize] = x;
+            this.array[i * this.itemSize + 1] = y;
+            this.array[i * this.itemSize + 2] = z;
+            return this;
+        }
     }
 
     class BufferGeometry {
@@ -361,6 +429,23 @@ function installMockThree() {
         }
     }
 
+    class Points extends Object3D {
+        constructor(geometry = new BufferGeometry(), material = new PointsMaterial()) {
+            super();
+            this.isPoints = true;
+            this.type = 'Points';
+            this.geometry = geometry;
+            this.material = material;
+        }
+    }
+
+    class PointsMaterial extends Material {
+        constructor(opts = {}) {
+            super(opts);
+            this.size = opts.size !== undefined ? opts.size : 1;
+        }
+    }
+
     class Texture {
         constructor(image = null) {
             this.image = image;
@@ -381,6 +466,8 @@ function installMockThree() {
     }
 
     class CylinderGeometry extends BufferGeometry {}
+    class ConeGeometry extends BufferGeometry {}
+    class RingGeometry extends BufferGeometry {}
     class SphereGeometry extends BufferGeometry {}
     class PlaneGeometry extends BufferGeometry {}
     class BoxGeometry extends BufferGeometry {}
@@ -421,9 +508,11 @@ function installMockThree() {
         Vector2: class { constructor(x, y) { this.x = x; this.y = y; } },
         Quaternion,
         Euler,
+        Matrix4,
         Object3D,
         Group,
         Mesh,
+        Points,
         Scene,
         Light,
         DirectionalLight,
@@ -434,11 +523,14 @@ function installMockThree() {
         BufferGeometry,
         BufferAttribute,
         CylinderGeometry,
+        ConeGeometry,
+        RingGeometry,
         SphereGeometry,
         PlaneGeometry,
         BoxGeometry,
         MeshStandardMaterial,
         MeshBasicMaterial,
+        PointsMaterial,
         Texture,
         CanvasTexture: Texture,
         CubeTexture,
@@ -705,6 +797,92 @@ describe('GLB 2.0 Exporter & Loader Interoperability', () => {
         }
     });
 
+    test('godzilla.glb is a low-poly model (<=1000 triangles) and World scripts its emergence from the sea', async () => {
+        const file = join(MODELS_DIR, 'godzilla.glb');
+        expect(existsSync(file)).toBe(true);
+        const buf = readFileSync(file);
+        const model = await parseGLB(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+        expect(model).toBeTruthy();
+        let meshCount = 0;
+        let vertexCount = 0;
+        let triangleCount = 0;
+        model.traverse(obj => {
+            if (obj.isMesh) {
+                meshCount++;
+                const geo = obj.geometry;
+                const positionCount = geo?.attributes?.position?.count || 0;
+                vertexCount += positionCount;
+                triangleCount += geo?.index ? geo.index.count / 3 : positionCount / 3;
+            }
+        });
+        expect(meshCount).toBeGreaterThanOrEqual(1);
+        expect(triangleCount).toBeGreaterThan(500);
+        expect(triangleCount).toBeLessThanOrEqual(1000);
+        expect(vertexCount).toBeLessThanOrEqual(2500);
+        expect(model.userData.boundingBox.height).toBeCloseTo(0.106, 2);
+
+        const { ModelBuilders } = await import('../js/models.js');
+        expect(ModelBuilders.godzilla().getObjectByName('headPivot')).toBeTruthy();
+
+        const { World } = await import('../js/world.js');
+        const { getSeabedHeightAt, SEA_SURFACE_Y } = await import('../js/physics.js');
+        const originalScene = World.scene;
+        const originalGodzilla = World.godzilla;
+        const originalSplash = World.godzillaSplash;
+        const cacheKey = 'models/godzilla.glb';
+        const hadCache = ModelLoader.cache.has(cacheKey);
+        const previousCache = ModelLoader.cache.get(cacheKey);
+        try {
+            ModelLoader.cache.set(cacheKey, model);
+            World.scene = new globalThis.THREE.Scene();
+            World.godzillaSplash = null;
+            World.buildGodzilla({ x: -62, z: -55, height: 26, speed: 2, dir: 1 });
+            const entity = World.godzilla;
+            expect(entity).toBeTruthy();
+            expect(entity.group.parent).toBe(World.scene);
+            expect(entity.phase).toBe('submerged');
+            expect(entity.group.visible).toBe(false);
+            expect(entity.group.position.x).toBe(-62);
+            expect(entity.group.position.z).toBe(-55);
+            expect(entity.group.position.y).toBeCloseTo(SEA_SURFACE_Y - 26 - 2, 3);
+            expect(entity.targetHeight).toBeCloseTo(26, 3);
+            expect(entity.hiddenY).toBeLessThan(getSeabedHeightAt(-62, -55));
+
+            World.updateGodzilla(0, 4.1, { x: 0, z: 22 });
+            expect(entity.phase).toBe('rising');
+            expect(entity.group.visible).toBe(true);
+            expect(entity.emergeCount).toBe(1);
+
+            World.updateGodzilla(1, 1.0, { x: 0, z: 22 });
+            expect(World.godzillaSplash).toBeTruthy();
+            expect(World.godzillaSplash.rings.length).toBe(2);
+            expect(entity.group.position.y).toBeGreaterThan(entity.hiddenY);
+
+            World.updateGodzilla(2, 4.5, { x: 0, z: 22 });
+            expect(entity.phase).toBe('surfaced');
+            expect(entity.group.position.y).toBeCloseTo(getSeabedHeightAt(-62, entity.group.position.z), 3);
+
+            const zBefore = entity.group.position.z;
+            World.updateGodzilla(3, 1.0, { x: 0, z: 22 });
+            expect(entity.group.position.z).toBeGreaterThan(zBefore);
+            expect(entity.group.position.y).toBeGreaterThanOrEqual(getSeabedHeightAt(-62, entity.group.position.z));
+
+            World.updateGodzilla(4, 38.1, { x: 0, z: 22 });
+            expect(entity.phase).toBe('sinking');
+            World.updateGodzilla(5, 5.0, { x: 0, z: 22 });
+            expect(entity.phase).toBe('submerged');
+            expect(entity.group.visible).toBe(false);
+            expect(entity.group.position.y).toBeCloseTo(entity.hiddenY, 3);
+            expect(World.godzillaSplash).toBeNull();
+        } finally {
+            World.scene = originalScene;
+            World.godzilla = originalGodzilla;
+            World.godzillaSplash = originalSplash;
+            if (hadCache) ModelLoader.cache.set(cacheKey, previousCache);
+            else ModelLoader.cache.delete(cacheKey);
+        }
+    });
+
     test('procedural underwater fallbacks preserve animation nodes', async () => {
         const { ModelBuilders } = await import('../js/models.js');
         for (const species of ['fish_kambala', 'fish_terpug', 'fish_okun']) {
@@ -812,6 +990,8 @@ describe('GLB 2.0 Exporter & Loader Interoperability', () => {
         for (const prop of worldMap.props) {
             checkModelRef(prop.model);
         }
+        expect(worldMap.godzilla).toBeTruthy();
+        checkModelRef('models/godzilla.glb');
     });
 
     test('computes local 3D boundingBox on model load from GLB geometry for all models', async () => {

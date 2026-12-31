@@ -23,6 +23,18 @@ export function computePoliceSirenAcoustics({ sirenPos, sirenVel, listenerPos, l
     return { active, volume, dopplerRatio, cutoffHz, pan, distance };
 }
 
+export function computeGodzillaAcoustics({ sourcePos, listenerPos, cameraYaw = 0 } = {}) {
+    if (!sourcePos || !listenerPos) return { active: false, volume: 0, pan: 0, distance: Infinity };
+    const dx = (listenerPos.x || 0) - (sourcePos.x || 0);
+    const dz = (listenerPos.z || 0) - (sourcePos.z || 0);
+    const distance = Math.hypot(dx, dz);
+    const maxDistance = 260;
+    const active = distance <= maxDistance;
+    const volume = active ? Math.max(0.008, Math.min(0.85, 0.9 / (1 + Math.pow(distance / 85, 1.6)) * Math.max(0, 1 - distance / maxDistance))) : 0;
+    const pan = Math.max(-0.85, Math.min(0.85, (-dx * Math.cos(cameraYaw) + dz * Math.sin(cameraYaw)) / Math.max(1, distance)));
+    return { active, volume, pan, distance };
+}
+
 export const GEAR_SEGMENTS = {
     1: { start: 0.0, end: 4.17 },
     2: { start: 4.17, end: 10.01 },
@@ -97,6 +109,7 @@ export const SoundManager = {
     policeSirenActive: false,
 
     cannonBuffer: null,
+    godzillaRoarBuffer: null,
 
     shortSeagullBuffers: [],
     lastShortSeagullIndex: -1,
@@ -228,6 +241,11 @@ export const SoundManager = {
         this.loadAudioBuffer('audio/cannon.mp3').then((buf) => {
             if (!buf) return;
             this.cannonBuffer = buf;
+        });
+
+        this.loadAudioBuffer('audio/godzilla_roar.mp3').then((buf) => {
+            if (!buf) return;
+            this.godzillaRoarBuffer = buf;
         });
 
         // 2. Short Seagull Calls (ch1, ch2, ch3)
@@ -1685,6 +1703,105 @@ export const SoundManager = {
 
     stopPoliceSiren() {
         return this.playPoliceSiren(false);
+    },
+
+    playGodzillaSplash(volume = 0.4, pan = 0) {
+        if (!this.initialized || !this.ctx || !getGameState().sfxEnabled) return false;
+        try {
+            const now = this.ctx.currentTime || 0;
+            const panner = typeof this.ctx.createStereoPanner === 'function' ? this.ctx.createStereoPanner() : null;
+            if (panner) {
+                panner.pan.value = pan;
+                panner.connect(this.surfaceSfxGain || this.masterGain);
+            }
+            const output = panner || (this.surfaceSfxGain || this.masterGain);
+
+            const src = this.ctx.createBufferSource();
+            src.buffer = this.createNoiseBuffer('white', 1.8);
+            const flt = this.ctx.createBiquadFilter();
+            flt.type = 'bandpass';
+            flt.frequency.setValueAtTime(1400, now);
+            flt.frequency.exponentialRampToValueAtTime(420, now + 1.6);
+            flt.Q.value = 0.7;
+            const gain = this.ctx.createGain();
+            const clamped = Math.max(0.01, Math.min(0.7, volume));
+            gain.gain.setValueAtTime(0.001, now);
+            gain.gain.linearRampToValueAtTime(clamped, now + 0.06);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 1.9);
+            src.connect(flt);
+            flt.connect(gain);
+            gain.connect(output);
+            src.start(now);
+            src.stop(now + 2.0);
+
+            const sub = this.ctx.createOscillator();
+            sub.type = 'sine';
+            sub.frequency.setValueAtTime(58, now);
+            sub.frequency.exponentialRampToValueAtTime(28, now + 1.4);
+            const subGain = this.ctx.createGain();
+            subGain.gain.setValueAtTime(0.001, now);
+            subGain.gain.linearRampToValueAtTime(clamped * 0.7, now + 0.08);
+            subGain.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+            sub.connect(subGain);
+            subGain.connect(output);
+            sub.start(now);
+            sub.stop(now + 1.9);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    },
+
+    playGodzillaRoar(volume = 0.5, pan = 0, delay = 0) {
+        if (!this.initialized || !this.ctx || !getGameState().sfxEnabled) return false;
+        try {
+            const startTime = (this.ctx.currentTime || 0) + Math.max(0, delay);
+            const panner = typeof this.ctx.createStereoPanner === 'function' ? this.ctx.createStereoPanner() : null;
+            if (panner) {
+                panner.pan.value = pan;
+                panner.connect(this.surfaceSfxGain || this.masterGain);
+            }
+            const output = panner || (this.surfaceSfxGain || this.masterGain);
+            const gain = this.ctx.createGain();
+            const clamped = Math.max(0.01, Math.min(0.9, volume));
+            gain.gain.setValueAtTime(0.001, startTime);
+            gain.gain.linearRampToValueAtTime(clamped, startTime + 0.25);
+            gain.gain.setValueAtTime(clamped, startTime + 2.8);
+            gain.gain.exponentialRampToValueAtTime(0.001, startTime + 6.2);
+            gain.connect(output);
+
+            if (this.godzillaRoarBuffer) {
+                const src = this.ctx.createBufferSource();
+                src.buffer = this.godzillaRoarBuffer;
+                src.connect(gain);
+                src.start(startTime);
+                return true;
+            }
+
+            const osc = this.ctx.createOscillator();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(86, startTime);
+            osc.frequency.exponentialRampToValueAtTime(54, startTime + 2.6);
+            const flt = this.ctx.createBiquadFilter();
+            flt.type = 'lowpass';
+            flt.frequency.setValueAtTime(760, startTime);
+            flt.frequency.exponentialRampToValueAtTime(240, startTime + 2.6);
+            osc.connect(flt);
+            flt.connect(gain);
+            osc.start(startTime);
+            osc.stop(startTime + 3.2);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    },
+
+    playGodzillaEmergence({ sourcePos, listenerPos, cameraYaw = 0 } = {}) {
+        const acoustics = computeGodzillaAcoustics({ sourcePos, listenerPos, cameraYaw });
+        if (!acoustics.active) return false;
+        const splash = this.playGodzillaSplash(acoustics.volume * 1.05, acoustics.pan);
+        const roar = this.playGodzillaRoar(acoustics.volume, acoustics.pan, 0.55);
+        return splash || roar;
     },
 
     playPoliceChime(kind = 'fine') {

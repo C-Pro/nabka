@@ -2284,6 +2284,14 @@
       "hullColor": 10033947
     }
   ],
+  "godzilla": {
+    "name": "Годзилла",
+    "x": -62,
+    "z": -55,
+    "height": 26,
+    "speed": 1.15,
+    "dir": 1
+  },
   "sailboats": [
     {
       "id": "sailboat_0",

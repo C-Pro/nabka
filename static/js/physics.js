@@ -40,6 +40,7 @@ export const DEFAULT_MODEL_BOUNDS = {
     'models/forrester.glb': { minX: -1.31, maxX: 1.31, minY: 0, maxY: 1.867, minZ: -2.51, maxZ: 2.51 },
     'models/fortress_museum.glb': { minX: -5.502, maxX: 11, minY: 0, maxY: 7.3, minZ: -11, maxZ: 11 },
     'models/fountain.glb': { minX: -10.2, maxX: 10.2, minY: 0, maxY: 2, minZ: -10.2, maxZ: 10.2 },
+    'models/godzilla.glb': { minX: -0.026, maxX: 0.026, minY: 0, maxY: 0.106, minZ: -0.138, maxZ: 0.046 },
     'models/impreza_wrx.glb': { minX: -1.316, maxX: 1.316, minY: 0, maxY: 1.563, minZ: -2.456, maxZ: 2.47 },
     'models/jimny.glb': { minX: -1.322, maxX: 1.31, minY: -0.187, maxY: 2.375, minZ: -2.347, maxZ: 2.25 },
     'models/jellyfish.glb': { minX: -0.237, maxX: 0.237, minY: -0.012, maxY: 0.438, minZ: -0.237, maxZ: 0.237, width: 0.475, height: 0.45, depth: 0.475, centerX: 0, centerY: 0.213, centerZ: 0 },

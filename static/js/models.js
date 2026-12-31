@@ -221,8 +221,20 @@ export async function parseGLB(arrayBuffer) {
                 if (Array.isArray(matDef.emissiveFactor)) {
                     const [er, eg, eb] = matDef.emissiveFactor;
                     if (er > 0 || eg > 0 || eb > 0) {
-                        mat.emissive = new THREE.Color(er, eg, eb);
-                        mat.emissiveIntensity = extras.emissiveIntensity !== undefined ? extras.emissiveIntensity : 1.0;
+                        const emTexDef = matDef.emissiveTexture;
+                        if (!emTexDef) {
+                            mat.emissive = new THREE.Color(er, eg, eb);
+                            mat.emissiveIntensity = extras.emissiveIntensity !== undefined ? extras.emissiveIntensity : 1.0;
+                        } else if ((emTexDef.texCoord === undefined || emTexDef.texCoord === 0) && textures[emTexDef.index]) {
+                            mat.emissive = new THREE.Color(er, eg, eb);
+                            mat.emissiveMap = textures[emTexDef.index];
+                            const strength = matDef.extensions && matDef.extensions.KHR_materials_emissive_strength
+                                ? matDef.extensions.KHR_materials_emissive_strength.emissiveStrength
+                                : undefined;
+                            mat.emissiveIntensity = extras.emissiveIntensity !== undefined
+                                ? extras.emissiveIntensity
+                                : (strength !== undefined ? strength : 1.0);
+                        }
                     }
                 }
             }
@@ -1528,6 +1540,231 @@ export const ModelBuilders = {
         return ship;
     },
 
+    godzilla() {
+        const kaiju = new THREE.Group();
+        kaiju.name = 'godzilla';
+
+        const scaleMat = new THREE.MeshStandardMaterial({ color: 0x2f4a3a, roughness: 0.82 });
+        const darkScaleMat = new THREE.MeshStandardMaterial({ color: 0x1f3328, roughness: 0.88 });
+        const bellyMat = new THREE.MeshStandardMaterial({ color: 0x8a9384, roughness: 0.78 });
+        const spikeMat = new THREE.MeshStandardMaterial({ color: 0xd8d6c2, roughness: 0.55 });
+        const clawMat = new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.45 });
+        const eyeMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, fog: false });
+        const mouthMat = new THREE.MeshStandardMaterial({ color: 0x3b1d1d, roughness: 0.9 });
+
+        const torso = new THREE.Mesh(new THREE.SphereGeometry(4.6, 12, 10), scaleMat);
+        torso.name = 'body';
+        torso.scale.set(1.05, 1.85, 1.25);
+        torso.position.set(0, 13.0, 0);
+        kaiju.add(torso);
+
+        const hips = new THREE.Mesh(new THREE.SphereGeometry(3.9, 12, 10), darkScaleMat);
+        hips.name = 'hips';
+        hips.scale.set(1.05, 1.25, 1.15);
+        hips.position.set(0, 9.0, -0.4);
+        kaiju.add(hips);
+
+        const belly = new THREE.Mesh(new THREE.SphereGeometry(3.1, 10, 8), bellyMat);
+        belly.name = 'belly';
+        belly.scale.set(0.95, 1.75, 0.7);
+        belly.position.set(0, 12.4, 2.75);
+        kaiju.add(belly);
+
+        for (let i = 0; i < 4; i++) {
+            const plate = new THREE.Mesh(new THREE.BoxGeometry(2.4 - i * 0.35, 0.45, 0.8), darkScaleMat);
+            plate.name = `belly_plate_${i}`;
+            plate.position.set(0, 15.6 - i * 2.6, 4.05 - i * 0.25);
+            plate.rotation.x = 0.12;
+            kaiju.add(plate);
+        }
+
+        const addSpike = (parent, name, x, y, z, size, tiltX = -0.18) => {
+            const spike = new THREE.Mesh(new THREE.ConeGeometry(size * 0.55, size * 1.9, 5), spikeMat);
+            spike.name = name;
+            spike.position.set(x, y, z);
+            spike.rotation.x = tiltX;
+            parent.add(spike);
+            return spike;
+        };
+
+        addSpike(kaiju, 'spike_0', 0, 21.4, 0.4, 1.05);
+        addSpike(kaiju, 'spike_1', 0, 21.1, -1.7, 1.35);
+        addSpike(kaiju, 'spike_2', 0, 18.6, -3.1, 1.4);
+        addSpike(kaiju, 'spike_3', 0, 15.2, -4.1, 1.45);
+        addSpike(kaiju, 'spike_4', 0, 12.2, -4.5, 1.35);
+
+        const neck = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.6, 4.6, 10), scaleMat);
+        neck.name = 'neck';
+        neck.position.set(0, 18.6, 0.9);
+        neck.rotation.x = 0.14;
+        kaiju.add(neck);
+
+        const headPivot = new THREE.Group();
+        headPivot.name = 'headPivot';
+        headPivot.position.set(0, 20.5, 1.5);
+        kaiju.add(headPivot);
+
+        const head = new THREE.Mesh(new THREE.SphereGeometry(2.35, 12, 10), scaleMat);
+        head.name = 'head';
+        head.scale.set(1.0, 0.88, 1.25);
+        head.position.set(0, 0.35, 0.7);
+        headPivot.add(head);
+
+        const snout = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.35, 2.9), scaleMat);
+        snout.name = 'snout';
+        snout.position.set(0, -0.15, 2.7);
+        headPivot.add(snout);
+
+        for (const side of [-1, 1]) {
+            const brow = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.4, 1.3), darkScaleMat);
+            brow.name = side < 0 ? 'browLeft' : 'browRight';
+            brow.position.set(side * 1.15, 0.95, 1.9);
+            brow.rotation.z = side * -0.18;
+            headPivot.add(brow);
+
+            const eye = new THREE.Mesh(new THREE.SphereGeometry(0.27, 8, 8), eyeMat);
+            eye.name = side < 0 ? 'eyeLeft' : 'eyeRight';
+            eye.position.set(side * 1.18, 0.58, 2.2);
+            headPivot.add(eye);
+
+            const horn = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.35, 5), spikeMat);
+            horn.name = side < 0 ? 'hornLeft' : 'hornRight';
+            horn.position.set(side * 1.55, 1.45, -0.1);
+            horn.rotation.x = -0.45;
+            horn.rotation.z = side * -0.22;
+            headPivot.add(horn);
+
+            for (let t = 0; t < 3; t++) {
+                const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.55, 4), clawMat);
+                tooth.name = `tooth_${side < 0 ? 'L' : 'R'}_${t}`;
+                tooth.position.set(side * (0.45 + t * 0.35), -0.78, 2.1 + t * 0.55);
+                tooth.rotation.x = Math.PI;
+                headPivot.add(tooth);
+            }
+        }
+
+        const mouth = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.25, 1.8), mouthMat);
+        mouth.name = 'mouth';
+        mouth.position.set(0, -0.92, 2.5);
+        headPivot.add(mouth);
+
+        const jawPivot = new THREE.Group();
+        jawPivot.name = 'jawPivot';
+        jawPivot.position.set(0, -1.05, 1.3);
+        headPivot.add(jawPivot);
+
+        const jaw = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.5, 3.2), darkScaleMat);
+        jaw.name = 'jaw';
+        jaw.position.set(0, -0.25, 1.55);
+        jawPivot.add(jaw);
+
+        for (const side of [-1, 1]) {
+            for (let t = 0; t < 3; t++) {
+                const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.45, 4), clawMat);
+                tooth.name = `jaw_tooth_${side < 0 ? 'L' : 'R'}_${t}`;
+                tooth.position.set(side * (0.4 + t * 0.32), 0.16, 0.55 + t * 0.65);
+                jawPivot.add(tooth);
+            }
+        }
+
+        const buildArm = (name, side) => {
+            const arm = new THREE.Group();
+            arm.name = name;
+            arm.position.set(side * 4.35, 15.6, 1.35);
+            arm.rotation.x = 0.55;
+            arm.rotation.z = side * -0.25;
+            kaiju.add(arm);
+
+            const upper = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.35, 3.1), scaleMat);
+            upper.name = `${name}_upper`;
+            upper.position.set(0, -1.1, 0.35);
+            upper.rotation.x = 0.35;
+            arm.add(upper);
+
+            const fore = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.05, 2.4), darkScaleMat);
+            fore.name = `${name}_fore`;
+            fore.position.set(0, -2.35, 1.35);
+            fore.rotation.x = 0.75;
+            arm.add(fore);
+
+            for (let c = 0; c < 3; c++) {
+                const claw = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.95, 5), clawMat);
+                claw.name = `${name}_claw_${c}`;
+                claw.position.set((c - 1) * 0.4, -3.15, 2.35);
+                claw.rotation.x = 1.9;
+                arm.add(claw);
+            }
+            return arm;
+        };
+        buildArm('leftArm', -1);
+        buildArm('rightArm', 1);
+
+        const buildLeg = (name, side) => {
+            const leg = new THREE.Group();
+            leg.name = name;
+            leg.position.set(side * 2.65, 8.6, 0.2);
+            kaiju.add(leg);
+
+            const thigh = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 1.7, 5.2, 9), scaleMat);
+            thigh.name = `${name}_thigh`;
+            thigh.position.set(0, -2.5, 0);
+            leg.add(thigh);
+
+            const knee = new THREE.Mesh(new THREE.SphereGeometry(1.65, 9, 7), darkScaleMat);
+            knee.name = `${name}_knee`;
+            knee.position.set(0, -5.1, 0.3);
+            leg.add(knee);
+
+            const shin = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.85, 3.3, 9), scaleMat);
+            shin.name = `${name}_shin`;
+            shin.position.set(0, -6.55, 0.45);
+            leg.add(shin);
+
+            const foot = new THREE.Mesh(new THREE.BoxGeometry(2.9, 1.05, 4.6), darkScaleMat);
+            foot.name = `${name}_foot`;
+            foot.position.set(0, -8.08, 1.5);
+            leg.add(foot);
+
+            for (let c = -1; c <= 1; c++) {
+                const claw = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1.15, 5), clawMat);
+                claw.name = `${name}_claw_${c + 1}`;
+                claw.position.set(c * 0.95, -8.15, 3.85);
+                claw.rotation.x = Math.PI / 2;
+                leg.add(claw);
+            }
+            return leg;
+        };
+        buildLeg('leftLeg', -1);
+        buildLeg('rightLeg', 1);
+
+        const tailLengths = [3.6, 3.5, 3.3, 3.0, 2.7, 2.4];
+        const tailRadii = [[2.5, 2.2], [2.2, 1.9], [1.9, 1.55], [1.55, 1.2], [1.2, 0.85], [0.85, 0.45]];
+        let tailParent = kaiju;
+        let tailZ = -3.6;
+        let tailY = 8.9;
+        for (let i = 0; i < tailLengths.length; i++) {
+            const len = tailLengths[i];
+            const [rStart, rEnd] = tailRadii[i];
+            const segment = new THREE.Group();
+            segment.name = `tail_${i}`;
+            if (i === 0) segment.position.set(0, tailY, tailZ);
+            else segment.position.set(0, 0, -tailLengths[i - 1]);
+            tailParent.add(segment);
+
+            const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rEnd, rStart, len, 9), i === 0 ? scaleMat : darkScaleMat);
+            mesh.name = `tail_mesh_${i}`;
+            mesh.rotation.x = -Math.PI / 2;
+            mesh.position.set(0, 0, -len / 2);
+            segment.add(mesh);
+
+            addSpike(segment, `tail_spike_${i}`, 0, rStart * 0.75 + 0.45, -len / 2, 1.25 - i * 0.14, -0.35);
+
+            tailParent = segment;
+        }
+
+        return kaiju;
+    },
+
     seagull() {
         const bird = new THREE.Group();
         bird.name = 'seagull';
@@ -2331,6 +2568,7 @@ export const ModelLoader = {
             'models/sailboat_white.glb',
             'models/sailboat_blue.glb',
             'models/tanker.glb',
+            'models/godzilla.glb',
             'models/sopka.glb',
             'models/street_lamp.glb',
             'models/road_lamp.glb',
@@ -2433,6 +2671,7 @@ export const ModelLoader = {
                 url.includes('laminaria') ||
                 url.includes('seagull') ||
                 url.includes('tanker') ||
+                url.includes('godzilla') ||
                 url.includes('yacht_club_pier')
             )) {
                 if (typeof instance.traverse === 'function') {
