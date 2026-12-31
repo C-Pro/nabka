@@ -1710,5 +1710,88 @@ export const SoundManager = {
         } catch (e) {
             return false;
         }
+    },
+
+    playArenaSound(kind = 'draw') {
+        if (!this.initialized || !getGameState().sfxEnabled || !this.ctx) return false;
+        try {
+            const now = this.ctx.currentTime || 0;
+            if (kind === 'draw') {
+                // Short metallic scrape: bandpass noise burst 0.08s
+                const src = this.ctx.createBufferSource();
+                src.buffer = this.createNoiseBuffer('white', 0.10);
+                const flt = this.ctx.createBiquadFilter();
+                flt.type = 'bandpass';
+                flt.frequency.value = 1400;
+                flt.Q.value = 2.5;
+                const g = this.ctx.createGain();
+                g.gain.setValueAtTime(0.10, now);
+                g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+                src.connect(flt);
+                flt.connect(g);
+                g.connect(this.masterGain);
+                src.start(now);
+                src.stop(now + 0.09);
+            } else if (kind === 'click') {
+                // Dry misfire tick: high-Q bandpass impulse at 2400 Hz, 0.04s
+                const src = this.ctx.createBufferSource();
+                src.buffer = this.createNoiseBuffer('white', 0.06);
+                const flt = this.ctx.createBiquadFilter();
+                flt.type = 'bandpass';
+                flt.frequency.value = 2400;
+                flt.Q.value = 12;
+                const g = this.ctx.createGain();
+                g.gain.setValueAtTime(0.16, now);
+                g.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+                src.connect(flt);
+                flt.connect(g);
+                g.connect(this.masterGain);
+                src.start(now);
+                src.stop(now + 0.05);
+            } else if (kind === 'gunshot') {
+                // Punchy noise burst + fast sine drop 180 -> 45 Hz, 0.22s
+                const src = this.ctx.createBufferSource();
+                src.buffer = this.createNoiseBuffer('white', 0.20);
+                const noiseGain = this.ctx.createGain();
+                noiseGain.gain.setValueAtTime(0.28, now);
+                noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+                src.connect(noiseGain);
+                noiseGain.connect(this.masterGain);
+                src.start(now);
+                src.stop(now + 0.20);
+
+                const osc = this.ctx.createOscillator();
+                const oscGain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(180, now);
+                osc.frequency.exponentialRampToValueAtTime(45, now + 0.22);
+                oscGain.gain.setValueAtTime(0.26, now);
+                oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+                osc.connect(oscGain);
+                oscGain.connect(this.masterGain);
+                osc.start(now);
+                osc.stop(now + 0.23);
+            } else if (kind === 'gallop') {
+                // Four staggered low thud impulses (95 -> 40 Hz, 180 ms apart)
+                for (let i = 0; i < 4; i++) {
+                    const t = now + i * 0.18;
+                    const osc = this.ctx.createOscillator();
+                    const g = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(95, t);
+                    osc.frequency.exponentialRampToValueAtTime(40, t + 0.09);
+                    g.gain.setValueAtTime(0.001, t);
+                    g.gain.linearRampToValueAtTime(0.18, t + 0.012);
+                    g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+                    osc.connect(g);
+                    g.connect(this.masterGain);
+                    osc.start(t);
+                    osc.stop(t + 0.11);
+                }
+            }
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 };

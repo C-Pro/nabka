@@ -795,7 +795,7 @@ let _lastRadarPx = 999999;
 let _lastRadarPz = 999999;
 let _lastRadarYaw = 999999;
 
-export function updateScreenProjections({ camera, playerPos, dunya, worldLabels, npcs, remotePlayers, policeCops = [], policeCars = [] }) {
+export function updateScreenProjections({ camera, playerPos, dunya, worldLabels, npcs, remotePlayers, policeCops = [], policeCars = [], arenaMembers = [] }) {
     if (typeof document !== 'undefined' && _cachedDoc !== document) {
         _cachedDoc = document;
         _cachedContainer = null;
@@ -1008,6 +1008,53 @@ export function updateScreenProjections({ camera, playerPos, dunya, worldLabels,
         }
     });
 
+    if (arenaMembers && typeof arenaMembers.forEach === 'function') {
+        arenaMembers.forEach(item => {
+            const labelEl = item && (item.labelEl || item.tagWrapper);
+            if (!labelEl) return;
+            const pos = item.renderPosition || (item.group && item.group.position) || item;
+            if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+            const member = (GAME_STATE.arenaMembers instanceof Map && item.id) ? GAME_STATE.arenaMembers.get(item.id) : null;
+            const pose = item.lastPose || member?.pose || 'stand';
+            const cutoff = (pose === 'ride' || pose === 'duel') ? 110 : 65;
+            const posY = Number(pos.y) || 0;
+            const dist = camera.position.distanceTo(pos);
+            if (!Number.isFinite(dist) || dist > cutoff) {
+                if (!item._isHidden) {
+                    labelEl.style.opacity = '0';
+                    labelEl.style.display = 'none';
+                    item._isHidden = true;
+                }
+                return;
+            }
+            const fade = Math.max(0, Math.min(1, 1 - (dist - cutoff * 0.65) / (cutoff * 0.35)));
+            let worldAnchor;
+            const anchorY = posY + (pose === 'ride' ? 3.1 : 2.95);
+            if (hasFullScratch) {
+                worldAnchor = scratch.set(pos.x, anchorY, pos.z).project(camera);
+            } else if (typeof THREE !== 'undefined' && THREE.Vector3 && typeof THREE.Vector3.prototype?.project === 'function') {
+                worldAnchor = new THREE.Vector3(pos.x, anchorY, pos.z).project(camera);
+            } else if (typeof camera.project === 'function') {
+                worldAnchor = camera.project({ x: pos.x, y: anchorY, z: pos.z });
+            } else {
+                worldAnchor = { x: 0, y: 0, z: 0.5 };
+            }
+            if (worldAnchor.z < 1) {
+                item._isHidden = false;
+                const sx = (worldAnchor.x * 0.5 + 0.5) * width;
+                const sy = (-worldAnchor.y * 0.5 + 0.5) * height;
+                labelEl.style.display = '';
+                labelEl.style.transform = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -100%)`;
+                labelEl.style.opacity = String(fade);
+                labelEl.style.zIndex = pose === 'ride' ? '40' : '25';
+            } else if (!item._isHidden) {
+                labelEl.style.opacity = '0';
+                labelEl.style.display = 'none';
+                item._isHidden = true;
+            }
+        });
+    }
+
     const projectPoliceItem = (item, offsetY, isCar = false) => {
         if (!item || !item.labelEl) return;
         const pos = (item.group && item.group.position) || item.renderPosition || item;
@@ -1074,7 +1121,7 @@ const _radarMedia = (typeof window !== 'undefined' && typeof window.matchMedia =
     ? window.matchMedia('(min-width: 640px)')
     : null;
 
-export function drawGTARadar({ playerPos, interactables, npcs, dunya, remotePlayers, policeCops = [], policeCars = [] }) {
+export function drawGTARadar({ playerPos, interactables, npcs, dunya, remotePlayers, policeCops = [], policeCars = [], arenaMembers = [] }) {
     if (typeof document !== 'undefined' && _cachedRadarDoc !== document) {
         _cachedRadarDoc = document;
         _cachedRadarCanvas = null;
@@ -1188,6 +1235,26 @@ export function drawGTARadar({ playerPos, interactables, npcs, dunya, remotePlay
         ctx.lineWidth = 1.5;
         ctx.stroke();
     });
+
+    if (arenaMembers && typeof arenaMembers.forEach === 'function') {
+        const pulsePhase = Math.floor(now / 200) % 2 === 0;
+        arenaMembers.forEach(item => {
+            const pos = item?.renderPosition || (item?.group && item.group.position) || item;
+            if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
+            const member = (GAME_STATE.arenaMembers instanceof Map && item.id) ? GAME_STATE.arenaMembers.get(item.id) : null;
+            const pose = item.lastPose || member?.pose || 'stand';
+            const active = pose === 'duel' || pose === 'ride';
+            const ax = (pos.x - px) * scale;
+            const az = (pos.z - pz) * scale;
+            ctx.fillStyle = active ? (pulsePhase ? '#f59e0b' : '#fbbf24') : '#22d3ee';
+            ctx.beginPath();
+            ctx.arc(ax, az, active ? (pulsePhase ? 4.5 : 3.2) : 2.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = active ? '#78350f' : '#0e7490';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+        });
+    }
 
     const flashRed = Math.floor(now / 150) % 2 === 0;
     if (policeCops && typeof policeCops.forEach === 'function') {

@@ -29,6 +29,7 @@ type ServerConfig struct {
 	StaticFS            fs.FS
 	DisableStatic       bool
 	BuildID             string
+	Telegram            TelegramConfig
 }
 
 // Server manages the fasthttp HTTP listener, WebSocket upgrader, Hub, and static file server.
@@ -36,6 +37,7 @@ type Server struct {
 	config   ServerConfig
 	buildID  string
 	hub      *Hub
+	telegram *TelegramBot
 	upgrader websocket.FastHTTPUpgrader
 	fastSrv  *fasthttp.Server
 
@@ -92,6 +94,10 @@ func NewServer(cfg ServerConfig) *Server {
 		hub:     hub,
 		ctx:     ctx,
 		cancel:  cancel,
+	}
+
+	if strings.TrimSpace(cfg.Telegram.BotToken) != "" && strings.TrimSpace(cfg.Telegram.ChatID) != "" {
+		s.telegram = NewTelegramBot(cfg.Telegram, hub.SubmitTelegramChat, hub.SubmitTelegramRoll)
 	}
 
 	if cfg.StaticFS != nil {
@@ -300,6 +306,18 @@ func (s *Server) handleUnregisteredConnection(conn *websocket.Conn) {
 	s.handleRegisteredConnection(conn, regReq.Username, regReq.Token)
 }
 
+// startTelegramBot launches the long-polling goroutine when Telegram is configured.
+func (s *Server) startTelegramBot() {
+	if s.telegram == nil {
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.telegram.Run(s.ctx)
+	}()
+}
+
 // Start begins serving on the configured address.
 func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.config.Addr)
@@ -317,6 +335,8 @@ func (s *Server) Start() error {
 		_ = s.fastSrv.Serve(ln)
 	}()
 
+	s.startTelegramBot()
+
 	return nil
 }
 
@@ -331,6 +351,8 @@ func (s *Server) ServeListener(ln net.Listener) error {
 		defer s.wg.Done()
 		_ = s.fastSrv.Serve(ln)
 	}()
+
+	s.startTelegramBot()
 
 	return nil
 }

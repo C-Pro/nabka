@@ -2283,6 +2283,150 @@ export const ModelBuilders = {
         });
 
         return group;
+    },
+
+    mustache() {
+        const group = new THREE.Group();
+        group.name = 'mustache';
+        const mat = new THREE.MeshStandardMaterial({ color: 0x2c1a0e, roughness: 0.75 });
+
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.06, 0.05), mat);
+        bridge.name = 'mustache_bridge';
+        group.add(bridge);
+
+        [-1, 1].forEach((side, idx) => {
+            const wing = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.055, 0.05), mat);
+            wing.name = `mustache_wing_${idx}`;
+            wing.position.set(side * 0.115, -0.005, 0);
+            wing.rotation.z = side * 0.34;
+            group.add(wing);
+
+            const tip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.15, 0.05), mat);
+            tip.name = `mustache_tip_${idx}`;
+            tip.position.set(side * 0.205, -0.09, 0);
+            tip.rotation.z = side * 0.25;
+            group.add(tip);
+        });
+
+        return group;
+    },
+
+    revolver() {
+        const group = new THREE.Group();
+        group.name = 'revolver';
+        const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.75, roughness: 0.35 });
+        const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.7 });
+
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), steelMat);
+        barrel.name = 'revolver_barrel';
+        barrel.rotation.x = Math.PI / 2;
+        barrel.position.set(0, 0, 0.21);
+        group.add(barrel);
+
+        const cylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.14, 8), steelMat);
+        cylinder.name = 'revolver_cylinder';
+        cylinder.rotation.x = Math.PI / 2;
+        cylinder.position.set(0, 0, 0.02);
+        group.add(cylinder);
+
+        const grip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.18, 0.08), woodMat);
+        grip.name = 'revolver_grip';
+        grip.position.set(0, -0.10, -0.05);
+        grip.rotation.x = 0.35;
+        group.add(grip);
+
+        return group;
+    },
+
+    horse() {
+        const group = new THREE.Group();
+        group.name = 'horse';
+
+        const coatMat = new THREE.MeshStandardMaterial({ color: 0x7c4a21, roughness: 0.75 });
+        const darkMat = new THREE.MeshStandardMaterial({ color: 0x291709, roughness: 0.8 });
+        const saddleMat = new THREE.MeshStandardMaterial({ color: 0x4a2c11, roughness: 0.65 });
+
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.72, 1.55), coatMat);
+        body.name = 'horse_body';
+        body.position.y = 1.18;
+        body.castShadow = true;
+        group.add(body);
+
+        const neck = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.62, 0.42), coatMat);
+        neck.name = 'horse_neck';
+        neck.position.set(0, 1.68, 0.64);
+        neck.rotation.x = -0.32;
+        neck.castShadow = true;
+        group.add(neck);
+
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.58), coatMat);
+        head.name = 'horse_head';
+        head.position.set(0, 2.02, 0.98);
+        head.rotation.x = 0.12;
+        head.castShadow = true;
+        group.add(head);
+
+        const snout = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.28), coatMat);
+        snout.name = 'horse_snout';
+        snout.position.set(0, 1.92, 1.34);
+        group.add(snout);
+
+        [-0.11, 0.11].forEach((ex, idx) => {
+            const ear = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 4), coatMat);
+            ear.name = `horse_ear_${idx}`;
+            ear.position.set(ex, 2.28, 0.78);
+            ear.rotation.x = -0.15;
+            group.add(ear);
+        });
+
+        const mane = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.62, 0.20), darkMat);
+        mane.name = 'horse_mane';
+        mane.position.set(0, 1.92, 0.46);
+        mane.rotation.x = -0.34;
+        group.add(mane);
+
+        const forelock = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.22), darkMat);
+        forelock.name = 'horse_forelock';
+        forelock.position.set(0, 2.16, 0.88);
+        group.add(forelock);
+
+        const tail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.22, 0.56), darkMat);
+        tail.name = 'horse_tail';
+        tail.position.set(0, 1.26, -0.94);
+        tail.rotation.x = 0.55;
+        group.add(tail);
+
+        const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.14, 0.74), saddleMat);
+        saddle.name = 'horse_saddle';
+        saddle.position.set(0, 1.58, -0.06);
+        group.add(saddle);
+
+        const legDefs = [
+            ['frontLeftLeg', -0.24, 0.85, 0.52],
+            ['frontRightLeg', 0.24, 0.85, 0.52],
+            ['backLeftLeg', -0.24, 0.85, -0.52],
+            ['backRightLeg', 0.24, 0.85, -0.52]
+        ];
+        legDefs.forEach(([legName, lx, ly, lz]) => {
+            const pivot = new THREE.Group();
+            pivot.name = legName;
+            pivot.position.set(lx, ly, lz);
+
+            const upper = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.85, 0.20), coatMat);
+            upper.name = `${legName}_mesh`;
+            upper.position.y = -0.425;
+            upper.castShadow = true;
+            pivot.add(upper);
+
+            const hoof = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.12, 0.24), darkMat);
+            hoof.name = `${legName}_hoof`;
+            hoof.position.set(0, -0.79, 0.02);
+            pivot.add(hoof);
+
+            group.add(pivot);
+        });
+
+        return group;
     }
 };
 

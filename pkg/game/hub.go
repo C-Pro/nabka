@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -111,6 +112,18 @@ type cmdPoliceDialogueChoice struct {
 	choice *PoliceDialogueChoiceRequest
 }
 
+type cmdTelegramChat struct {
+	ev TelegramChatEvent
+}
+
+type cmdTelegramRoll struct {
+	ev TelegramRollOutcome
+}
+
+type cmdArenaSnapshot struct {
+	result chan OutboundArenaStateMsg
+}
+
 // HubSnapshot contains an immutable copy of cars, users, accounts, and police state.
 type HubSnapshot struct {
 	Cars     map[string]CarState
@@ -144,6 +157,8 @@ type Hub struct {
 	noonFiredDate  string
 	nowFunc        func() time.Time
 	police         *PoliceManager
+	arena          *TelegramArenaManager
+	arenaSeq       uint64
 	simAutoTick    bool
 	cmdCh          chan hubCmd
 
@@ -178,6 +193,7 @@ func nextVladivostokNoonDelay(now time.Time) time.Duration {
 func NewHub(parentCtx context.Context, allowedCars ...string) *Hub {
 	return newHub(parentCtx, nil, allowedCars...)
 }
+
 func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars ...string) *Hub {
 	ctx, cancel := context.WithCancel(parentCtx)
 	worldCfg := loadWorldMapConfig()
@@ -224,6 +240,7 @@ func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars
 		cannonCooldown: 2 * time.Second,
 		lastCannonFire: make(map[string]time.Time),
 		police:         pm,
+		arena:          NewTelegramArenaManager(worldCfg.stadium, time.Now),
 		simAutoTick:    true,
 		cmdCh:          make(chan hubCmd, 2048),
 		ctx:            ctx,
@@ -451,6 +468,44 @@ func (h *Hub) SubmitPoliceDialogueChoice(sender *Client, choice *PoliceDialogueC
 	select {
 	case h.cmdCh <- req:
 	case <-h.ctx.Done():
+	}
+}
+
+// SubmitTelegramChat forwards a Telegram group chat event without blocking the caller.
+func (h *Hub) SubmitTelegramChat(ev TelegramChatEvent) {
+	req := &cmdTelegramChat{ev: ev}
+	select {
+	case h.cmdCh <- req:
+	case <-h.ctx.Done():
+	default:
+		slog.Warn("Telegram chat event dropped: hub queue full")
+	}
+}
+
+// SubmitTelegramRoll forwards a parsed /roll outcome without blocking the caller.
+func (h *Hub) SubmitTelegramRoll(ev TelegramRollOutcome) {
+	req := &cmdTelegramRoll{ev: ev}
+	select {
+	case h.cmdCh <- req:
+	case <-h.ctx.Done():
+	default:
+		slog.Warn("Telegram roll outcome dropped: hub queue full")
+	}
+}
+
+// ArenaSnapshot returns the current Telegram arena snapshot synchronously (for tests/inspection).
+func (h *Hub) ArenaSnapshot() OutboundArenaStateMsg {
+	resCh := make(chan OutboundArenaStateMsg, 1)
+	select {
+	case h.cmdCh <- &cmdArenaSnapshot{result: resCh}:
+		select {
+		case snap := <-resCh:
+			return snap
+		case <-h.ctx.Done():
+			return OutboundArenaStateMsg{Members: []ArenaMemberState{}}
+		}
+	case <-h.ctx.Done():
+		return OutboundArenaStateMsg{Members: []ArenaMemberState{}}
 	}
 }
 
@@ -771,6 +826,21 @@ func (h *Hub) run() {
 				if baselineFailed {
 					h.removeClientLocked(c.client, "slow consumer")
 					continue
+				}
+
+				// 5b. Send Telegram arena baseline when spectators or a duel are active
+				if h.arena.HasActivity() {
+					if arenaMsg, err := msgpack.Marshal(h.arena.StateMsg(h.arenaSeq)); err == nil {
+						select {
+						case c.client.send <- arenaMsg:
+						default:
+							baselineFailed = true
+						}
+					}
+					if baselineFailed {
+						h.removeClientLocked(c.client, "slow consumer")
+						continue
+					}
 				}
 
 				// 6. Re-send unresolved fine stop and police encounter if preserved across 4408 replacement
@@ -1097,6 +1167,25 @@ func (h *Hub) run() {
 					Police:   h.police.Snapshot(),
 				}
 
+			case *cmdTelegramChat:
+				events := h.arena.HandleChat(c.ev)
+				if len(events) > 0 {
+					h.arenaSeq++
+					h.broadcastArenaEventsLocked(h.arenaSeq, events)
+					h.broadcastArenaStateLocked()
+				}
+
+			case *cmdTelegramRoll:
+				events := h.arena.HandleRollOutcome(c.ev)
+				if len(events) > 0 {
+					h.arenaSeq++
+					h.broadcastArenaEventsLocked(h.arenaSeq, events)
+					h.broadcastArenaStateLocked()
+				}
+
+			case *cmdArenaSnapshot:
+				c.result <- h.arena.StateMsg(h.arenaSeq)
+
 			case *cmdStepSimulation:
 				h.stepSimulationLocked(c.dt)
 				close(c.result)
@@ -1205,6 +1294,7 @@ func (h *Hub) run() {
 
 			case *cmdSetNowFunc:
 				h.nowFunc = c.fn
+				h.arena.SetNowFunc(c.fn)
 				noonTimer.Stop()
 				noonTimer.Reset(nextVladivostokNoonDelay(h.now()))
 				close(c.result)
@@ -1350,6 +1440,24 @@ func (h *Hub) broadcastChaseEventLocked(ce PoliceChaseEvent) {
 	}
 }
 
+func (h *Hub) broadcastArenaEventsLocked(seq uint64, events []OutboundArenaEventMsg) {
+	for i := range events {
+		events[i].Sequence = seq
+		if data, err := msgpack.Marshal(events[i]); err == nil {
+			h.broadcastData(data, nil)
+		}
+	}
+}
+
+func (h *Hub) broadcastArenaStateLocked() {
+	if len(h.clients) == 0 {
+		return
+	}
+	if stateData, err := msgpack.Marshal(h.arena.StateMsg(h.arenaSeq)); err == nil {
+		h.broadcastData(stateData, nil)
+	}
+}
+
 func formatDurationMMSS(sec float64) string {
 	total := int(math.Ceil(math.Max(0, sec)))
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
@@ -1432,6 +1540,15 @@ func (h *Hub) stepSimulationLocked(dt float64) {
 		h.policeSeq++
 		if stateData, err := msgpack.Marshal(h.police.StateMsg(h.policeSeq)); err == nil {
 			h.broadcastData(stateData, nil)
+		}
+	}
+
+	arenaDirty, arenaEvents := h.arena.Step(dt)
+	if len(arenaEvents) > 0 || arenaDirty {
+		h.arenaSeq++
+		h.broadcastArenaEventsLocked(h.arenaSeq, arenaEvents)
+		if arenaDirty && len(h.clients) > 0 {
+			h.broadcastArenaStateLocked()
 		}
 	}
 }

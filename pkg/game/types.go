@@ -41,6 +41,32 @@ const (
 	TypePoliceChase           = "police_chase"
 	TypePoliceFineStop        = "police_fine_stop"
 	TypeVehicleImpulse        = "vehicle_impulse"
+	TypeArenaState            = "arena_state"
+	TypeArenaEvent            = "arena_event"
+)
+
+// Telegram arena character poses
+const (
+	ArenaPoseSit   = "sit"
+	ArenaPoseStand = "stand"
+	ArenaPoseDuel  = "duel"
+	ArenaPoseRide  = "ride"
+)
+
+// Telegram arena duel phases
+const (
+	ArenaDuelStandoff = "standoff"
+	ArenaDuelMiss     = "miss"
+	ArenaDuelBan      = "ban"
+)
+
+// Telegram arena event kinds
+const (
+	ArenaEventChat      = "chat"
+	ArenaEventDuelStart = "duel_start"
+	ArenaEventDuelMiss  = "duel_miss"
+	ArenaEventDuelBan   = "duel_ban"
+	ArenaEventHorseExit = "horse_exit"
 )
 
 // Foot cop simulation states
@@ -374,6 +400,59 @@ type OutboundVehicleImpulseMsg struct {
 	PoliceMass  float64 `msgpack:"police_mass"`
 	PlayerMass  float64 `msgpack:"player_mass"`
 	Sequence    uint64  `msgpack:"sequence"`
+}
+
+// ArenaMemberState represents one Telegram chatter seated or standing at Dynamo Stadium.
+type ArenaMemberState struct {
+	ID          string  `msgpack:"id"`
+	DisplayName string  `msgpack:"display_name"`
+	Username    string  `msgpack:"username,omitempty"`
+	AccentHex   string  `msgpack:"accent_hex"`
+	X           float64 `msgpack:"x"`
+	Y           float64 `msgpack:"y"`
+	Z           float64 `msgpack:"z"`
+	Yaw         float64 `msgpack:"yaw"`
+	Pose        string  `msgpack:"pose"`
+	SlotIndex   int     `msgpack:"slot_index"`
+	Mustache    bool    `msgpack:"mustache"`
+	OnHorse     bool    `msgpack:"on_horse"`
+	Speech      string  `msgpack:"speech,omitempty"`
+	SpeechSeq   uint64  `msgpack:"speech_seq"`
+	IsDummy     bool    `msgpack:"is_dummy"`
+}
+
+// ArenaDuelState describes the currently active Telegram roll duel.
+type ArenaDuelState struct {
+	DuelID          uint64  `msgpack:"duel_id"`
+	Phase           string  `msgpack:"phase"`
+	ShooterID       string  `msgpack:"shooter_id"`
+	OpponentID      string  `msgpack:"opponent_id"`
+	PhaseElapsedSec float64 `msgpack:"phase_elapsed_sec"`
+	Barrel          string  `msgpack:"barrel,omitempty"`
+	MuteHours       int     `msgpack:"mute_hours,omitempty"`
+	ShoutText       string  `msgpack:"shout_text,omitempty"`
+}
+
+// OutboundArenaStateMsg broadcasts the authoritative stadium crowd and duel state.
+type OutboundArenaStateMsg struct {
+	Type         string             `msgpack:"type"`
+	Sequence     uint64             `msgpack:"sequence"`
+	SampleTimeMS float64            `msgpack:"sample_time_ms"`
+	Members      []ArenaMemberState `msgpack:"members"`
+	Duel         *ArenaDuelState    `msgpack:"duel,omitempty"`
+}
+
+// OutboundArenaEventMsg broadcasts a single Telegram arena event (chat, duel start/outcome, horse exit).
+type OutboundArenaEventMsg struct {
+	Type        string `msgpack:"type"`
+	Event       string `msgpack:"event"`
+	MemberID    string `msgpack:"member_id"`
+	DisplayName string `msgpack:"display_name"`
+	Text        string `msgpack:"text,omitempty"`
+	OpponentID  string `msgpack:"opponent_id,omitempty"`
+	Barrel      string `msgpack:"barrel,omitempty"`
+	MuteHours   int    `msgpack:"mute_hours,omitempty"`
+	Sequence    uint64 `msgpack:"sequence"`
 }
 
 // CarState tracks the last seen world position and state of a vehicle.

@@ -3,7 +3,7 @@ import { smoothingAlpha } from './vehicle-motion.js';
 import { GAME_STATE, DEFAULT_WALK_PITCH, loadGameData } from './state.js';
 import { World } from './world.js';
 import { getSeabedHeightAt, SEA_SURFACE_Y, POLICE_SPEED_LIMIT_KMH } from './physics.js';
-import { Player, Dunya, createJDMCar, toggleVehicleDrive, initPromenadeNPCs, selectValidSpawnPoint, updateWorldVehicles, updatePoliceEntities } from './entities.js';
+import { Player, Dunya, createJDMCar, toggleVehicleDrive, initPromenadeNPCs, selectValidSpawnPoint, updateWorldVehicles, updatePoliceEntities, updateArenaEntities, arenaRenderState } from './entities.js';
 import { MultiplayerClient } from './network.js';
 import { bindInputControls } from './input.js';
 import { checkProximityInteractions, updateScreenProjections, drawGTARadar, showLocalLabels, showToast, renderMoneyHUD } from './ui.js';
@@ -167,6 +167,7 @@ function gameLoop() {
         updateWorldVehicles(dt, activeWorldMap);
         Dunya.update(dt, elapsed, Player.position);
     }
+    updateArenaEntities(dt, elapsed);
     if (GAME_STATE.isConnected) {
         MultiplayerClient.update(dt);
     }
@@ -200,6 +201,7 @@ function gameLoop() {
     });
     const policeCopsList = GAME_STATE.policeCops instanceof Map ? Array.from(GAME_STATE.policeCops.values()) : [];
     const policeCarsList = GAME_STATE.policeCars instanceof Map ? Array.from(GAME_STATE.policeCars.values()) : [];
+    const arenaMembersList = Array.from(arenaRenderState.values());
     updateScreenProjections({
         camera: World.camera,
         playerPos: Player.position,
@@ -208,7 +210,8 @@ function gameLoop() {
         npcs: World.npcs,
         remotePlayers: MultiplayerClient.remotePlayers,
         policeCops: policeCopsList,
-        policeCars: policeCarsList
+        policeCars: policeCarsList,
+        arenaMembers: arenaMembersList
     });
     drawGTARadar({
         playerPos: Player.position,
@@ -217,7 +220,8 @@ function gameLoop() {
         dunya: Dunya,
         remotePlayers: MultiplayerClient.remotePlayers,
         policeCops: policeCopsList,
-        policeCars: policeCarsList
+        policeCars: policeCarsList,
+        arenaMembers: arenaMembersList
     });
 
     World.renderer.render(World.scene, World.camera);
