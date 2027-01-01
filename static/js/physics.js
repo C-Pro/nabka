@@ -1281,7 +1281,8 @@ export function resolveVehicleToVehicleCollisions(cars, dt, nowMs = defaultNowMs
                         contactZ,
                         nx,
                         nz,
-                        relativeSpeed: -vn
+                        relativeSpeed: -vn,
+                        ...capturePairLocalImpact(carA, carB, contactX, contactZ, nx, nz)
                     });
                 }
             }
@@ -1333,6 +1334,56 @@ function applyStaticContactImpulse(car, contactX, contactZ, nx, nz, invMass, inv
     return null;
 }
 
+function worldPointToCarLocal(car, worldX, worldZ) {
+    const yaw = Number(car && car.yaw) || 0;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const dx = worldX - (Number(car && car.x) || 0);
+    const dz = worldZ - (Number(car && car.z) || 0);
+    return { x: dx * cos - dz * sin, z: dx * sin + dz * cos };
+}
+
+function worldDirToCarLocal(car, nx, nz) {
+    const yaw = Number(car && car.yaw) || 0;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    return { x: nx * cos - nz * sin, z: nx * sin + nz * cos };
+}
+
+function capturePairLocalImpact(carA, carB, contactX, contactZ, nx, nz) {
+    const localContactA = worldPointToCarLocal(carA, contactX, contactZ);
+    const localPushA = worldDirToCarLocal(carA, -nx, -nz);
+    const localContactB = worldPointToCarLocal(carB, contactX, contactZ);
+    const localPushB = worldDirToCarLocal(carB, nx, nz);
+    return {
+        localContactAX: localContactA.x,
+        localContactAZ: localContactA.z,
+        localPushAX: localPushA.x,
+        localPushAZ: localPushA.z,
+        localContactBX: localContactB.x,
+        localContactBZ: localContactB.z,
+        localPushBX: localPushB.x,
+        localPushBZ: localPushB.z
+    };
+}
+
+function captureStaticLocalImpact(car, contactX, contactZ, nx, nz, collider = null) {
+    const localContact = worldPointToCarLocal(car, contactX, contactZ);
+    const localPush = worldDirToCarLocal(car, nx, nz);
+    const out = {
+        localContactX: localContact.x,
+        localContactZ: localContact.z,
+        localNx: localPush.x,
+        localNz: localPush.z
+    };
+    if (collider && Number.isFinite(Number(collider.x)) && Number.isFinite(Number(collider.z))) {
+        const localCol = worldPointToCarLocal(car, Number(collider.x), Number(collider.z));
+        out.localColliderX = localCol.x;
+        out.localColliderZ = localCol.z;
+    }
+    return out;
+}
+
 export function resolveVehicleWorldCollision(car, colliders, bounds = null, impactEvents = null) {
     if (car.remoteDriver || car.isServerControlled || car.isPolice) return false;
     let hitAny = false;
@@ -1353,7 +1404,8 @@ export function resolveVehicleWorldCollision(car, colliders, bounds = null, impa
                 nx,
                 nz,
                 relativeSpeed: impact.relativeSpeed,
-                impulse: impact.impulse
+                impulse: impact.impulse,
+                ...captureStaticLocalImpact(car, contactX, contactZ, nx, nz, null)
             });
         }
     };
@@ -1468,9 +1520,12 @@ export function resolveVehicleWorldCollision(car, colliders, bounds = null, impa
                     car.x += nx * overlap;
                     car.z += nz * overlap;
 
-                    // Physical contact point on obstacle surface
-                    const contactX = circleX - nx * circleRadius;
-                    const contactZ = circleZ - nz * circleRadius;
+                    // Physical contact point on obstacle surface using post-separation geometry
+                    const yawAfter = Number(car.yaw) || 0;
+                    const resolvedCircleX = (Number(car.x) || 0) + offset * Math.sin(yawAfter);
+                    const resolvedCircleZ = (Number(car.z) || 0) + offset * Math.cos(yawAfter);
+                    const contactX = resolvedCircleX - nx * circleRadius;
+                    const contactZ = resolvedCircleZ - nz * circleRadius;
                     const impact = applyStaticContactImpulse(car, contactX, contactZ, nx, nz, invMass, invInertia);
                     if (impact && Array.isArray(impactEvents)) {
                         impactEvents.push({
@@ -1482,7 +1537,8 @@ export function resolveVehicleWorldCollision(car, colliders, bounds = null, impa
                             nx,
                             nz,
                             relativeSpeed: impact.relativeSpeed,
-                            impulse: impact.impulse
+                            impulse: impact.impulse,
+                            ...captureStaticLocalImpact(car, contactX, contactZ, nx, nz, col)
                         });
                     }
                 }
@@ -1532,6 +1588,14 @@ export function resolveVehicleWorldCollision(car, colliders, bounds = null, impa
 export function createVehiclePhysicsWorld(options = {}) {
     let accumulator = 0;
     const fixedDt = (Number.isFinite(options.fixedDt) && options.fixedDt > 0.001) ? options.fixedDt : (1 / 60);
+    const objIds = new WeakMap();
+    let nextObjId = 1;
+    const keyForObj = (obj) => {
+        if (!obj || typeof obj !== 'object') return String(obj);
+        let id = objIds.get(obj);
+        if (!id) { id = nextObjId++; objIds.set(obj, id); }
+        return id;
+    };
 
     return {
         get accumulator() { return accumulator; },
@@ -1554,18 +1618,39 @@ export function createVehiclePhysicsWorld(options = {}) {
                     stepSingleVehicleDynamics(v, input, fixedDt);
                 }
 
-                // 2. Multi-pass constraint solver across vehicle pairs and obstacles
+                // 2. Multi-pass constraint solver across vehicle pairs and obstacles.
+                // Aggregate contacts per fixed step by pair/collider/bounds identity,
+                // retaining the strongest approaching impulse and its impact pose.
+                const stepEventsByKey = new Map();
+                const recordStepEvent = (key, ev) => {
+                    const prev = stepEventsByKey.get(key);
+                    if (!prev || (Math.abs(ev.impulse) > Math.abs(prev.impulse))) {
+                        stepEventsByKey.set(key, ev);
+                    }
+                };
                 for (let iter = 0; iter < 3; iter++) {
                     const events = resolveVehicleToVehicleCollisions(vehicles, fixedDt);
-                    if (events.length > 0 && iter === 0) {
-                        allEvents.push(...events);
+                    for (const ev of events) {
+                        const idA = (ev.carA.id !== undefined && ev.carA.id !== '') ? ev.carA.id : `obj_${keyForObj(ev.carA)}`;
+                        const idB = (ev.carB.id !== undefined && ev.carB.id !== '') ? ev.carB.id : `obj_${keyForObj(ev.carB)}`;
+                        const key = idA < idB ? `pair:${idA}|${idB}` : `pair:${idB}|${idA}`;
+                        recordStepEvent(key, ev);
                     }
                     const staticEvents = [];
                     for (const v of vehicles) {
                         if (v.isAwake === false && !isExternalVehicle(v)) continue;
                         resolveVehicleWorldCollision(v, colliders, bounds, staticEvents);
                     }
-                    if (staticEvents.length > 0) allEvents.push(...staticEvents);
+                    for (const ev of staticEvents) {
+                        const carKey = (ev.car.id !== undefined && ev.car.id !== '') ? ev.car.id : `obj_${keyForObj(ev.car)}`;
+                        const key = ev.kind === 'collider'
+                            ? `col:${carKey}|${keyForObj(ev.collider)}`
+                            : `bounds:${carKey}|${ev.nx},${ev.nz}`;
+                        recordStepEvent(key, ev);
+                    }
+                }
+                if (stepEventsByKey.size > 0) {
+                    allEvents.push(...stepEventsByKey.values());
                 }
 
                 accumulator -= fixedDt;

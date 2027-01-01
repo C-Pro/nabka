@@ -226,14 +226,33 @@ attempts to drive any `police_car*` ID via `mode: "driving"` are rejected with a
 Driving messages may also carry `dents`: destruction records in car-local
 coordinates (`x` pointing right, `z` pointing forward from the car centre) produced
 by the client's collision physics. Each record is an array of 8 finite numbers
-`[x, z, r, depth, bend, poleR, nx, nz]`: dent centre (metres), influence radius
-(0.15–4.5), crush depth (0–1.2), pole-wrap bend angle in radians (-2–2), pole
-radius (`0` for non-pole impacts, 0–1) and local push normal components (-1–1).
-At most 8 records per message; the server rejects malformed or out-of-bounds
-records. Accepted records are stored on the tracked car and echoed in baselines,
-occupancy updates, parking broadcasts and snapshots, so remote clients rebuild the
-same deformation deterministically. Omitting `dents` means the car has no damage
-(older clients).
+`[x, z, r, depth, bend, poleR, nx, nz]`:
+
+- `x`, `z`: dent centre in metres (`-5` to `5`).
+- `r`: influence radius in metres (`0.15` to `4.5`).
+- `depth`: crush depth in metres (`0` to `1.2`).
+- `bend`: pole-wrap bend angle in radians (`-2` to `2`).
+- `poleR`: pole radius in metres (`0` for non-pole impacts, `0` to `1`).
+- `nx`, `nz`: local push normal components (`-1` to `1`).
+
+At most 8 records per message. The server decodes `dents` with strict length and
+numeric-type checks before allocating: non-array containers, oversized outer/inner
+arrays, non-numeric elements (including `null`), non-finite values, and out-of-bounds
+values are rejected. Ordinary MessagePack integers and floats are accepted (clients
+canonicalize `x, z, r, poleR, nx, nz` to 3 decimals and `depth, bend` to 4 decimals).
+
+Omitting `dents` means the car is undamaged (including older clients or after a
+vehicle reset). The server stores `dents: nil` when omitted and omits empty slices
+with `omitempty` on outbound messages; remote clients clear local damage whenever
+`dents` is absent on an accepted driving or parked update. Accepted records are
+deep-copied on ingress, storage, and snapshots, and echoed in baselines, occupancy
+updates, and parking broadcasts so remote clients rebuild the same deformation
+deterministically.
+
+> **Authority note**: Dent generation and damage driving penalties are currently
+> client-reported for the locally driven vehicle only (parked, remote, and police
+> vehicles are not locally damaged while connected). Full server-authoritative
+> collision damage is a future step.
 
 Older clients ignore extra outbound fields. New clients can use arrival timestamps
 and heading-based velocity for older servers. Remove these migration fallbacks

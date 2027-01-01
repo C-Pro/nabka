@@ -19,7 +19,7 @@ The development direction is a consistent shared world managed by a stateful Go 
   - `static/css/`: stylesheets (`main.css`, `tailwind.css`).
   - `static/data/`: shared world map (`world_map.json`), NPC dialogue data (`npc_dialogues.json`), and police dialogue data (`police_dialogues.json`).
   - `static/models/`: binary glTF 2.0 (`.glb`) 3D models editable in Blockbench or Blender.
-  - `static/js/`: ES modules (`main.js`, `msgpack.js`, `physics.js`, `vehicle-motion.js`, `bunnyhop.js`, `state.js`, `network.js`, `world.js`, `entities.js`, `models.js`, `ui.js`, `input.js`, `audio.js`, `textures.js`).
+  - `static/js/`: ES modules (`main.js`, `msgpack.js`, `physics.js`, `vehicle-motion.js`, `vehicle-damage.js`, `vehicle-damage-mesh.js`, `bunnyhop.js`, `state.js`, `network.js`, `world.js`, `entities.js`, `models.js`, `ui.js`, `input.js`, `audio.js`, `textures.js`).
   - `static/tests/`: Bun unit tests (`*.test.js`).
 - `editor/`: standalone visual 3D map and `.glb` model editor (`index.html`, `editor.js`, `export_glb.js`, `server.js`), excluded from the embedded Go server binary and Docker image.
 - `e2e/`: Node-based multiplayer and browser end-to-end suites (`run.mjs`, `lib/`, and `tiers/`).

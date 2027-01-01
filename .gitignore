@@ -2,7 +2,8 @@
 screenshots/*
 !screenshots/hero.png
 !screenshots/car-destruction/
-!screenshots/car-destruction/**
+screenshots/car-destruction/*
+!screenshots/car-destruction/*.png
 vladivostok_nabka_multiplayer_project_context.md
 nabka.tar.gz
 nabka.rar

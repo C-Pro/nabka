@@ -322,10 +322,21 @@ func (h *Hub) BroadcastPedestrianMove(sender *Client, move *OutboundPedestrianMo
 
 // BroadcastDrivingMove records the vehicle and driver positions and broadcasts it.
 func (h *Hub) BroadcastDrivingMove(sender *Client, move *OutboundDrivingMoveMsg, data []byte) {
+	var moveCopy *OutboundDrivingMoveMsg
+	if move != nil {
+		mc := *move
+		mc.Dents = cloneVehicleDents(move.Dents)
+		moveCopy = &mc
+	}
+	var dataCopy []byte
+	if data != nil {
+		dataCopy = make([]byte, len(data))
+		copy(dataCopy, data)
+	}
 	req := &cmdMoveDriving{
 		sender: sender,
-		move:   move,
-		data:   data,
+		move:   moveCopy,
+		data:   dataCopy,
 	}
 
 	select {
@@ -1081,7 +1092,7 @@ func (h *Hub) run() {
 					Yaw:          c.move.Yaw,
 					Drift:        c.move.Drift,
 					Lights:       c.move.Lights,
-					Dents:        c.move.Dents,
+					Dents:        cloneVehicleDents(c.move.Dents),
 					Driver:       c.sender.Username,
 				}
 
@@ -1113,7 +1124,9 @@ func (h *Hub) run() {
 			case *cmdSnapshot:
 				carsCopy := make(map[string]CarState, len(h.cars))
 				for k, v := range h.cars {
-					carsCopy[k] = *v
+					carCopy := *v
+					carCopy.Dents = cloneVehicleDents(v.Dents)
+					carsCopy[k] = carCopy
 				}
 				usersCopy := make(map[string]UserState, len(h.users))
 				for k, v := range h.users {
@@ -1509,10 +1522,10 @@ func (h *Hub) cleanupUserStateLocked(username string) (*CarState, []OutboundPoli
 	return releasedCar, chaseMsgs
 }
 
-// carDentsLocked returns the stored destruction record for a tracked car.
+// carDentsLocked returns a defensive copy of the stored destruction record for a tracked car.
 func (h *Hub) carDentsLocked(carID string) [][]float64 {
 	if car, ok := h.cars[carID]; ok && car != nil {
-		return car.Dents
+		return cloneVehicleDents(car.Dents)
 	}
 	return nil
 }

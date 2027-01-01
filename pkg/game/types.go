@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vmihailenco/msgpack/v5"
+	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
 
 // Standard anim values for pedestrian dead-reckoning
@@ -122,21 +123,20 @@ type InboundPedestrianMoveMsg struct {
 
 // InboundDrivingMoveMsg represents an incoming vehicle update.
 type InboundDrivingMoveMsg struct {
-	Type     string      `msgpack:"type"`
-	Username string      `msgpack:"username,omitempty"`
-	Mode     string      `msgpack:"mode"`
-	CarID    *string     `msgpack:"car_id"`
-	X        *float64    `msgpack:"x"`
-	Y        *float64    `msgpack:"y"`
-	Z        *float64    `msgpack:"z"`
-	Speed    *float64    `msgpack:"speed"`
-	Yaw      *float64    `msgpack:"yaw"`
-	Drift    *bool       `msgpack:"drift"`
-	Lights   *bool       `msgpack:"lights"`
-	VX       *float64    `msgpack:"vx"`
-	VZ       *float64    `msgpack:"vz"`
-	YawRate  *float64    `msgpack:"yaw_rate"`
-	Dents    [][]float64 `msgpack:"dents,omitempty"`
+	Type     string   `msgpack:"type"`
+	Username string   `msgpack:"username,omitempty"`
+	Mode     string   `msgpack:"mode"`
+	CarID    *string  `msgpack:"car_id"`
+	X        *float64 `msgpack:"x"`
+	Y        *float64 `msgpack:"y"`
+	Z        *float64 `msgpack:"z"`
+	Speed    *float64 `msgpack:"speed"`
+	Yaw      *float64 `msgpack:"yaw"`
+	Drift    *bool    `msgpack:"drift"`
+	Lights   *bool    `msgpack:"lights"`
+	VX       *float64 `msgpack:"vx"`
+	VZ       *float64 `msgpack:"vz"`
+	YawRate  *float64 `msgpack:"yaw_rate"`
 }
 
 // InboundChatMsg represents an incoming chat message.
@@ -609,7 +609,11 @@ func ParseDrivingMove(data []byte, verifiedUsername string) (*OutboundDrivingMov
 			*field.target = *field.value
 		}
 	}
-	dents, err := validateVehicleDents(in.Dents)
+	parsedDents, err := decodeInboundDents(data)
+	if err != nil {
+		return nil, err
+	}
+	dents, err := validateVehicleDents(parsedDents)
 	if err != nil {
 		return nil, err
 	}
@@ -636,6 +640,121 @@ const (
 	MaxVehicleDents   = 8
 	vehicleDentFields = 8
 )
+
+func decodeInboundDents(data []byte) ([][]float64, error) {
+	dec := msgpack.NewDecoder(bytes.NewReader(data))
+	mapLen, err := dec.DecodeMapLen()
+	if err != nil {
+		return nil, err
+	}
+	if mapLen < 0 {
+		return nil, errors.New("driving move must be a map")
+	}
+	var parsed [][]float64
+	for i := 0; i < mapLen; i++ {
+		key, err := dec.DecodeString()
+		if err != nil {
+			return nil, err
+		}
+		if key != "dents" {
+			if err := dec.Skip(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		var vd vehicleDents
+		if err := vd.DecodeMsgpack(dec); err != nil {
+			return nil, err
+		}
+		parsed = vd
+	}
+	return parsed, nil
+}
+
+// vehicleDents decodes inbound dent records strictly: it bounds outer and inner
+// array lengths before allocating and accepts only numeric MessagePack wire types
+// (rejecting nil, booleans, strings, maps, etc.).
+type vehicleDents [][]float64
+
+func (d *vehicleDents) DecodeMsgpack(dec *msgpack.Decoder) error {
+	outerLen, err := dec.DecodeArrayLen()
+	if err != nil {
+		return errors.New("vehicle dents must be an array")
+	}
+	if outerLen < 0 {
+		return errors.New("vehicle dents must be an array")
+	}
+	if outerLen == 0 {
+		*d = nil
+		return nil
+	}
+	if outerLen > MaxVehicleDents {
+		return fmt.Errorf("vehicle dents exceed maximum of %d records", MaxVehicleDents)
+	}
+	out := make([][]float64, 0, outerLen)
+	for i := 0; i < outerLen; i++ {
+		innerLen, err := dec.DecodeArrayLen()
+		if err != nil {
+			return fmt.Errorf("vehicle dent %d must be an array", i)
+		}
+		if innerLen != vehicleDentFields {
+			return fmt.Errorf("each vehicle dent must have %d numbers, got %d", vehicleDentFields, innerLen)
+		}
+		row := make([]float64, vehicleDentFields)
+		for j := 0; j < vehicleDentFields; j++ {
+			v, err := decodeStrictFloat64(dec)
+			if err != nil {
+				return fmt.Errorf("vehicle dent %d field %d: %w", i, j, err)
+			}
+			row[j] = v
+		}
+		out = append(out, row)
+	}
+	*d = out
+	return nil
+}
+
+func decodeStrictFloat64(dec *msgpack.Decoder) (float64, error) {
+	code, err := dec.PeekCode()
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case code <= msgpcode.PosFixedNumHigh || code >= msgpcode.NegFixedNumLow:
+		v, err := dec.DecodeInt64()
+		return float64(v), err
+	case code == msgpcode.Uint8 || code == msgpcode.Uint16 || code == msgpcode.Uint32 || code == msgpcode.Uint64:
+		v, err := dec.DecodeUint64()
+		return float64(v), err
+	case code == msgpcode.Int8 || code == msgpcode.Int16 || code == msgpcode.Int32 || code == msgpcode.Int64:
+		v, err := dec.DecodeInt64()
+		return float64(v), err
+	case code == msgpcode.Float:
+		v, err := dec.DecodeFloat32()
+		return float64(v), err
+	case code == msgpcode.Double:
+		return dec.DecodeFloat64()
+	default:
+		return 0, errors.New("expected numeric value")
+	}
+}
+
+// cloneVehicleDents returns a deep copy of dent records, or nil when empty.
+func cloneVehicleDents(raw [][]float64) [][]float64 {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([][]float64, len(raw))
+	for i, dent := range raw {
+		if dent == nil {
+			continue
+		}
+		copied := make([]float64, len(dent))
+		copy(copied, dent)
+		out[i] = copied
+	}
+	return out
+}
 
 // validateVehicleDents checks shape, finiteness and bounds of inbound dent records
 // and returns a defensive copy ready for broadcast and storage.

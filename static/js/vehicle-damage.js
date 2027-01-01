@@ -3,9 +3,10 @@
  *
  * A wrecked car is described by a short list of "dents" in car-local
  * coordinates (x = right, z = forward). Every dent is a small immutable-per-update
- * record that deterministically deforms the car body mesh, weakens driving,
- * and can knock wheels off. The same records are synced over the network, so
- * local physics, rendering and remote clients all show the same wreck.
+ * record canonicalized to wire precision that deterministically deforms the car
+ * body mesh, weakens driving, and can knock road wheels off. The same records
+ * are synced over the network, so local physics, rendering and remote clients
+ * all show the same wreck.
  *
  * Pure math module: no Three.js, no DOM.
  */
@@ -24,6 +25,10 @@ export const WHEEL_LOCAL_POSITIONS = [
     [1.15, -1.5]
 ];
 
+const DEFAULT_ROAD_WHEELS = Object.freeze(
+    WHEEL_LOCAL_POSITIONS.map(([x, z], index) => Object.freeze({ index, x, z }))
+);
+
 const ZERO_EFFECTS = Object.freeze({
     total: 0,
     engineFactor: 1,
@@ -32,7 +37,21 @@ const ZERO_EFFECTS = Object.freeze({
     steerPull: 0
 });
 
+const EMPTY_WHEELS_MASK = Object.freeze([false, false, false, false]);
+const emptyMasksByMaxIdx = new Map([[3, EMPTY_WHEELS_MASK]]);
+
+function getEmptyWheelsMask(maxIdx) {
+    let mask = emptyMasksByMaxIdx.get(maxIdx);
+    if (!mask) {
+        mask = Object.freeze(new Array(maxIdx + 1).fill(false));
+        emptyMasksByMaxIdx.set(maxIdx, mask);
+    }
+    return mask;
+}
+
 const effectsCache = new WeakMap();
+const serializedCache = new WeakMap();
+const detachedWheelsCache = new WeakMap();
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -47,6 +66,33 @@ const finiteOr = (v, fallback = 0) => {
     return Number.isFinite(n) ? n : fallback;
 };
 
+function roundDentValue(v, decimals = 3) {
+    const factor = 10 ** decimals;
+    const rounded = Math.round(finiteOr(v) * factor) / factor;
+    return rounded === 0 ? 0 : rounded;
+}
+
+function normalizeNormalPair(nx, nz) {
+    let x = finiteOr(nx);
+    let z = finiteOr(nz);
+    const len = Math.hypot(x, z);
+    if (len > 1.0001) {
+        x /= len;
+        z /= len;
+    }
+    x = clamp(roundDentValue(x, 3), -1, 1);
+    z = clamp(roundDentValue(z, 3), -1, 1);
+    const roundedLen = Math.hypot(x, z);
+    if (roundedLen > 1.0001) {
+        // Round toward zero to preserve unit-bound after decimal rounding.
+        x = Math.trunc((x / roundedLen) * 1000) / 1000;
+        z = Math.trunc((z / roundedLen) * 1000) / 1000;
+        if (x === 0) x = 0;
+        if (z === 0) z = 0;
+    }
+    return [x, z];
+}
+
 /** True when a static world collider describes a narrow vertical obstacle such as a lamp post. */
 export function isPoleCollider(col) {
     if (!col) return false;
@@ -54,8 +100,13 @@ export function isPoleCollider(col) {
     const halfD = col.type === 'circle' ? finiteOr(col.radius) : finiteOr(col.halfD);
     const foot = Math.max(Math.abs(halfW), Math.abs(halfD));
     if (foot <= 0.05 || foot > POLE_MAX_FOOTPRINT) return false;
+    const boxHeight = Number(col.boxHeight);
+    if (Number.isFinite(boxHeight) && boxHeight > 0) {
+        return boxHeight >= POLE_MIN_HEIGHT;
+    }
+    const height = Number(col.height);
+    if (!Number.isFinite(height)) return false;
     const minY = finiteOr(col.minY, 0);
-    const height = Math.max(finiteOr(col.height), finiteOr(col.boxHeight, 0));
     return (height - minY) >= POLE_MIN_HEIGHT;
 }
 
@@ -85,37 +136,36 @@ function normalizeDentRecord(raw) {
     if (!raw) return null;
     if (Array.isArray(raw)) {
         if (raw.length < DENT_FIELDS) return null;
-        const [x, z, r, depth, bend, poleR, nx, nz] = raw.map(v => Number(v));
+        for (let i = 0; i < DENT_FIELDS; i++) {
+            const v = raw[i];
+            if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+        }
+        const [x, z, r, depth, bend, poleR, nx, nz] = raw;
         return makeDent({ x, z, r, depth, bend, poleR, nx, nz });
     }
     return makeDent(raw);
 }
 
 function makeDent({ x, z, r, depth, bend, poleR, nx, nz }) {
-    const dent = {
-        x: finiteOr(x),
-        z: finiteOr(z),
-        r: finiteOr(r),
-        depth: finiteOr(depth),
-        bend: finiteOr(bend),
-        poleR: finiteOr(poleR),
-        nx: finiteOr(nx),
-        nz: finiteOr(nz)
+    const cx = roundDentValue(x, 3);
+    const cz = roundDentValue(z, 3);
+    const cr = roundDentValue(r, 3);
+    if (cr < 0.15 || cr > 4.5) return null;
+    if (Math.abs(cx) > 5 || Math.abs(cz) > 5) return null;
+    const [cnx, cnz] = normalizeNormalPair(nx, nz);
+    return {
+        x: cx,
+        z: cz,
+        r: cr,
+        depth: clamp(roundDentValue(depth, 4), 0, 1.2),
+        bend: clamp(roundDentValue(bend, 4), -2, 2),
+        poleR: clamp(roundDentValue(poleR, 3), 0, 1),
+        nx: cnx,
+        nz: cnz
     };
-    if (dent.r < 0.15 || dent.r > 4.5) return null;
-    if (Math.abs(dent.x) > 5 || Math.abs(dent.z) > 5) return null;
-    dent.depth = clamp(dent.depth, 0, 1.2);
-    dent.bend = clamp(dent.bend, -2, 2);
-    dent.poleR = clamp(dent.poleR, 0, 1);
-    const nLen = Math.hypot(dent.nx, dent.nz);
-    if (nLen > 1.0001) {
-        dent.nx /= nLen;
-        dent.nz /= nLen;
-    }
-    return dent;
 }
 
-/** Sanitize a list of dent records (objects or wire arrays). Returns a fresh array. */
+/** Sanitize and canonicalize a list of dent records (objects or wire arrays). Returns a fresh array. */
 export function sanitizeDents(list) {
     if (!Array.isArray(list)) return [];
     const out = [];
@@ -129,18 +179,24 @@ export function sanitizeDents(list) {
 /** Compact wire/state representation: array of [x, z, r, depth, bend, poleR, nx, nz]. */
 export function serializeDents(dents) {
     if (!Array.isArray(dents) || dents.length === 0) return undefined;
-    const round = (v, p = 3) => Math.round(finiteOr(v) * 10 ** p) / 10 ** p;
-    return dents.slice(0, MAX_DENTS).map(d => [
-        round(d.x), round(d.z), round(d.r), round(d.depth, 4),
-        round(d.bend, 4), round(d.poleR), round(d.nx), round(d.nz)
-    ]);
+    const cached = serializedCache.get(dents);
+    if (cached) return cached;
+    const wire = [];
+    for (let i = 0; i < dents.length && wire.length < MAX_DENTS; i++) {
+        const d = normalizeDentRecord(dents[i]);
+        if (!d) continue;
+        wire.push([d.x, d.z, d.r, d.depth, d.bend, d.poleR, d.nx, d.nz]);
+    }
+    if (wire.length === 0) return undefined;
+    serializedCache.set(dents, wire);
+    return wire;
 }
 
 export function deserializeDents(raw) {
     return sanitizeDents(raw);
 }
 
-/** True when two dent lists carry identical geometry (object or wire records). */
+/** True when two dent lists carry identical canonical geometry (object or wire records). */
 export function dentsEqual(a, b) {
     if (a === b) return true;
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
@@ -150,13 +206,7 @@ export function dentsEqual(a, b) {
         if (!x || !y) return false;
         if (x.x !== y.x || x.z !== y.z || x.r !== y.r || x.depth !== y.depth ||
             x.bend !== y.bend || x.poleR !== y.poleR || x.nx !== y.nx || x.nz !== y.nz) {
-            // Wire serialization rounds to 3-4 decimals; treat that as equal.
-            const eps = 1.5e-3;
-            if (Math.abs(x.x - y.x) > eps || Math.abs(x.z - y.z) > eps || Math.abs(x.r - y.r) > eps ||
-                Math.abs(x.depth - y.depth) > eps || Math.abs(x.bend - y.bend) > eps ||
-                Math.abs(x.poleR - y.poleR) > eps || Math.abs(x.nx - y.nx) > eps || Math.abs(x.nz - y.nz) > eps) {
-                return false;
-            }
+            return false;
         }
     }
     return true;
@@ -164,6 +214,50 @@ export function dentsEqual(a, b) {
 
 function severityForSpeed(speed) {
     return clamp((speed - DENT_MIN_SPEED) / 22, 0, 1);
+}
+
+function enforceTotalBendLimit(list, newestIndex) {
+    let totalBend = 0;
+    for (const d of list) totalBend += d.bend;
+    if (Math.abs(totalBend) <= MAX_TOTAL_BEND) return;
+
+    // First cap the newest dent so prior severe wraps remain intact when possible.
+    if (newestIndex >= 0 && newestIndex < list.length) {
+        const newest = list[newestIndex];
+        const others = totalBend - newest.bend;
+        if (Math.abs(others) <= MAX_TOTAL_BEND) {
+            const budget = Math.max(0, MAX_TOTAL_BEND - Math.abs(others));
+            const capped = roundDentValue(Math.sign(newest.bend) * Math.min(Math.abs(newest.bend), budget), 4);
+            list[newestIndex] = { ...newest, bend: capped };
+            return;
+        }
+        if (Math.sign(newest.bend) === Math.sign(totalBend)) {
+            list[newestIndex] = { ...newest, bend: 0 };
+        }
+    }
+
+    // Evicting or replacing a compensating bend can leave older dents above the cap.
+    totalBend = 0;
+    for (const d of list) totalBend += d.bend;
+    const excessSign = Math.sign(totalBend);
+    if (excessSign === 0 || Math.abs(totalBend) <= MAX_TOTAL_BEND) return;
+
+    let sameSignSum = 0;
+    let oppSignSum = 0;
+    for (const d of list) {
+        if (Math.sign(d.bend) === excessSign) sameSignSum += Math.abs(d.bend);
+        else oppSignSum += Math.abs(d.bend);
+    }
+    const maxSameSign = Math.max(0, MAX_TOTAL_BEND + oppSignSum);
+    const scale = sameSignSum > 0 ? Math.min(1, maxSameSign / sameSignSum) : 1;
+    for (let i = 0; i < list.length; i++) {
+        const d = list[i];
+        if (Math.sign(d.bend) === excessSign) {
+            // Truncate toward zero so rounding never pushes the sum back over MAX_TOTAL_BEND.
+            const scaled = Math.trunc(d.bend * scale * 10000) / 10000;
+            list[i] = { ...d, bend: scaled === 0 ? 0 : scaled };
+        }
+    }
 }
 
 function appendDent(car, dent) {
@@ -180,16 +274,20 @@ function appendDent(car, dent) {
     if (mergedIndex >= 0) {
         const cur = next[mergedIndex];
         const bend = Math.abs(dent.bend) >= Math.abs(cur.bend) ? dent.bend : cur.bend;
-        next[mergedIndex] = {
+        // Pick the complete normal vector atomically so zero components are preserved.
+        const useNewNormal = Math.hypot(dent.nx, dent.nz) > 1e-4;
+        const merged = makeDent({
             x: dent.x,
             z: dent.z,
             r: Math.max(cur.r, dent.r),
             depth: Math.max(cur.depth, dent.depth),
             bend,
             poleR: Math.max(cur.poleR, dent.poleR),
-            nx: dent.nx || cur.nx,
-            nz: dent.nz || cur.nz
-        };
+            nx: useNewNormal ? dent.nx : cur.nx,
+            nz: useNewNormal ? dent.nz : cur.nz
+        });
+        if (!merged) return false;
+        next[mergedIndex] = merged;
     } else {
         next.push(dent);
         while (next.length > MAX_DENTS) {
@@ -204,44 +302,59 @@ function appendDent(car, dent) {
         }
     }
     const newestIndex = mergedIndex >= 0 ? mergedIndex : next.length - 1;
-    let totalBend = 0;
-    for (const d of next) totalBend += d.bend;
-    if (Math.abs(totalBend) > MAX_TOTAL_BEND) {
-        const newest = next[newestIndex];
-        const others = totalBend - newest.bend;
-        const budget = Math.max(0, MAX_TOTAL_BEND - Math.abs(others));
-        const capped = Math.sign(newest.bend) * Math.min(Math.abs(newest.bend), budget);
-        next[newestIndex] = { ...newest, bend: capped };
-    }
+    enforceTotalBendLimit(next, newestIndex);
     car.dents = next;
+    return true;
+}
+
+function isExternalVehicle(car) {
+    return Boolean(car && (car.remoteDriver || car.isServerControlled || car.isPolice));
 }
 
 /**
  * Register one impact on a car.
  * `pushNx`/`pushNz` are the world-space direction in which the obstacle pushes the car.
+ * When `impact` contains pre-captured car-local contact/normal/collider fields, those
+ * are used directly so multi-substep frames evaluate damage against the impact pose.
  */
-export function registerVehicleImpact(car, impact, pushNx, pushNz) {
+export function registerVehicleImpact(car, impact, pushNx, pushNz, localOverride = null) {
     if (!car || !impact) return false;
     const speed = Math.abs(finiteOr(impact.relativeSpeed));
     const severity = severityForSpeed(speed);
     if (severity <= 0.02) return false;
 
-    const contactX = finiteOr(impact.contactX, finiteOr(car.x));
-    const contactZ = finiteOr(impact.contactZ, finiteOr(car.z));
-    const localContact = toLocalPoint(car, contactX, contactZ);
-    const localPush = directionToLocal(car, finiteOr(pushNx), finiteOr(pushNz));
+    const hasLocalContact = localOverride
+        && Number.isFinite(localOverride.contactX) && Number.isFinite(localOverride.contactZ);
+    const localContact = hasLocalContact
+        ? { x: localOverride.contactX, z: localOverride.contactZ }
+        : toLocalPoint(car, finiteOr(impact.contactX, finiteOr(car.x)), finiteOr(impact.contactZ, finiteOr(car.z)));
+
+    const hasLocalPush = localOverride
+        && Number.isFinite(localOverride.nx) && Number.isFinite(localOverride.nz);
+    const localPush = hasLocalPush
+        ? { x: localOverride.nx, z: localOverride.nz }
+        : directionToLocal(car, finiteOr(pushNx), finiteOr(pushNz));
+
     const collider = impact.collider;
     const pole = impact.kind === 'collider' && isPoleCollider(collider);
 
     if (pole) {
-        const poleLocal = toLocalPoint(car, finiteOr(collider.x), finiteOr(collider.z));
+        const hasLocalPole = localOverride
+            && Number.isFinite(localOverride.colliderX) && Number.isFinite(localOverride.colliderZ);
+        const poleLocal = hasLocalPole
+            ? { x: localOverride.colliderX, z: localOverride.colliderZ }
+            : toLocalPoint(car, finiteOr(collider.x), finiteOr(collider.z));
         const halfWidth = Math.max(0.8, finiteOr(car.width, 2.3) / 2);
         const lateralRatio = clamp(Math.abs(poleLocal.x) / halfWidth, 0, 1);
-        const side = Math.abs(poleLocal.x) > 0.35
-            ? Math.sign(poleLocal.x)
-            : (Math.sign(localPush.x) || 1);
-        const lateralFactor = Math.abs(poleLocal.x) > 0.35 ? 0.45 + 0.55 * lateralRatio : 0.35;
-        const bend = side * Math.min(1.15, 1.15 * severity * lateralFactor);
+        let side = 0;
+        if (Math.abs(poleLocal.x) > 0.08) {
+            side = Math.sign(poleLocal.x);
+        } else if (Math.abs(localPush.x) > 0.08) {
+            side = Math.sign(localPush.x);
+        }
+        // Continuous lateral weighting avoids discontinuous jumps or biased centered bends.
+        const lateralFactor = smoothstep(0.05, 1.0, lateralRatio) * 0.75 + 0.25 * lateralRatio;
+        const bend = side === 0 ? 0 : side * Math.min(1.15, 1.15 * severity * lateralFactor);
         const depth = 0.12 + 0.5 * severity;
         const r = 0.9 + 1.15 * severity;
         const dent = makeDent({
@@ -255,8 +368,7 @@ export function registerVehicleImpact(car, impact, pushNx, pushNz) {
             nz: 0
         });
         if (!dent) return false;
-        appendDent(car, dent);
-        return true;
+        return appendDent(car, dent);
     }
 
     // Wider obstacles (cars, walls, stalls, benches): local crush dent along the push normal.
@@ -273,27 +385,59 @@ export function registerVehicleImpact(car, impact, pushNx, pushNz) {
         nz: localPush.z
     });
     if (!dent) return false;
-    appendDent(car, dent);
-    return true;
+    return appendDent(car, dent);
 }
 
 /**
  * Apply crash damage for physics collision events (car-vs-world and car-vs-car).
- * Returns the array of cars whose dent list changed.
+ * Excludes external/remote/server/police vehicles. When `options.authoritativeCar`
+ * is provided (including `null` while connected on foot), only that vehicle may
+ * accumulate persistent damage. Returns the array of cars whose dent list changed.
  */
-export function registerCrashDamage(events) {
+export function registerCrashDamage(events, options = {}) {
     const changed = new Set();
     if (!Array.isArray(events)) return [];
+    const hasAuthFilter = options && Object.prototype.hasOwnProperty.call(options, 'authoritativeCar') && options.authoritativeCar !== undefined;
+    const canDamage = (car) => {
+        if (!car || isExternalVehicle(car)) return false;
+        if (hasAuthFilter && car !== options.authoritativeCar) return false;
+        return true;
+    };
     for (const ev of events) {
         if (!ev) continue;
         if (ev.car && (ev.kind === 'collider' || ev.kind === 'bounds')) {
-            if (registerVehicleImpact(ev.car, ev, ev.nx, ev.nz)) changed.add(ev.car);
+            if (!canDamage(ev.car)) continue;
+            const localOverride = Number.isFinite(ev.localContactX) ? {
+                contactX: ev.localContactX,
+                contactZ: ev.localContactZ,
+                nx: ev.localNx,
+                nz: ev.localNz,
+                colliderX: ev.localColliderX,
+                colliderZ: ev.localColliderZ
+            } : null;
+            if (registerVehicleImpact(ev.car, ev, ev.nx, ev.nz, localOverride)) changed.add(ev.car);
         } else if (ev.carA && ev.carB) {
             const nx = finiteOr(ev.nx);
             const nz = finiteOr(ev.nz);
             // Event normal points from carA to carB: B pushes A along -n, A pushes B along +n.
-            if (registerVehicleImpact(ev.carA, ev, -nx, -nz)) changed.add(ev.carA);
-            if (registerVehicleImpact(ev.carB, ev, nx, nz)) changed.add(ev.carB);
+            if (canDamage(ev.carA)) {
+                const localA = Number.isFinite(ev.localContactAX) ? {
+                    contactX: ev.localContactAX,
+                    contactZ: ev.localContactAZ,
+                    nx: ev.localPushAX,
+                    nz: ev.localPushAZ
+                } : null;
+                if (registerVehicleImpact(ev.carA, ev, -nx, -nz, localA)) changed.add(ev.carA);
+            }
+            if (canDamage(ev.carB)) {
+                const localB = Number.isFinite(ev.localContactBX) ? {
+                    contactX: ev.localContactBX,
+                    contactZ: ev.localContactBZ,
+                    nx: ev.localPushBX,
+                    nz: ev.localPushBZ
+                } : null;
+                if (registerVehicleImpact(ev.carB, ev, nx, nz, localB)) changed.add(ev.carB);
+            }
         }
     }
     return Array.from(changed);
@@ -325,20 +469,46 @@ export function getVehicleDamageEffects(car) {
     return effects;
 }
 
-/** Deterministic set of wheel indices (wheel_0..wheel_3) knocked off by the dents. */
+/**
+ * Deterministic boolean mask indexed by wheel node index (wheel_0..wheel_N)
+ * knocked off by the dents. Uses car._deform.roadWheels when available so
+ * model-specific layouts (e.g. jimny spare wheel_0 / front-left wheel_4 and
+ * roadster wheelbase) match the rendered vehicle.
+ */
 export function getDetachedWheels(car) {
-    const lost = [false, false, false, false];
     const dents = car && car.dents;
-    if (!Array.isArray(dents)) return lost;
+    const roadWheels = (car && car._deform && Array.isArray(car._deform.roadWheels))
+        ? car._deform.roadWheels
+        : (car && Array.isArray(car.roadWheels) ? car.roadWheels : DEFAULT_ROAD_WHEELS);
+    let maxIdx = 3;
+    for (let i = 0; i < roadWheels.length; i++) {
+        if (roadWheels[i].index > maxIdx) maxIdx = roadWheels[i].index;
+    }
+    if (!Array.isArray(dents) || dents.length === 0) {
+        return getEmptyWheelsMask(maxIdx);
+    }
+    let byLayout = detachedWheelsCache.get(dents);
+    if (!byLayout) {
+        byLayout = new WeakMap();
+        detachedWheelsCache.set(dents, byLayout);
+    }
+    const cached = byLayout.get(roadWheels);
+    if (cached) return cached;
+
+    const lost = new Array(maxIdx + 1).fill(false);
     for (const d of dents) {
         if (finiteOr(d.depth) < 0.4) continue;
         const r = finiteOr(d.r);
-        for (let i = 0; i < WHEEL_LOCAL_POSITIONS.length; i++) {
-            if (lost[i]) continue;
-            const [wx, wz] = WHEEL_LOCAL_POSITIONS[i];
-            if (Math.hypot(wx - finiteOr(d.x), wz - finiteOr(d.z)) <= r * 0.95) lost[i] = true;
+        for (let i = 0; i < roadWheels.length; i++) {
+            const w = roadWheels[i];
+            if (lost[w.index]) continue;
+            if (Math.hypot(w.x - finiteOr(d.x), w.z - finiteOr(d.z)) <= r * 0.95) {
+                lost[w.index] = true;
+            }
         }
     }
+    Object.freeze(lost);
+    byLayout.set(roadWheels, lost);
     return lost;
 }
 

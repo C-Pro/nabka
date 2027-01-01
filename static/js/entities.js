@@ -987,8 +987,8 @@ export function createJDMCar(name, colorHex, x, z, rotY = 0, onToggleDrive = nul
             this.netTarget = null;
             this.snapshotBuffer = null;
             resetVehiclePose(this);
-            restoreVehicleMesh(this);
             clearVehicleDebris(this.id);
+            restoreVehicleMesh(this);
             if (this.group && this.group.position) {
                 this.group.position.set(this.spawnX, this.y, this.spawnZ);
                 this.group.rotation.y = this.spawnRotY || 0;
@@ -1169,7 +1169,21 @@ function clearVehicleDebris(carId) {
     for (let i = vehicleDebris.length - 1; i >= 0; i--) {
         const d = vehicleDebris[i];
         if (d.carId !== carId) continue;
-        if (d.mesh && d.mesh.parent && typeof d.mesh.parent.remove === 'function') d.mesh.parent.remove(d.mesh);
+        if (d.mesh && d.debrisParent && d.mesh.parent === d.debrisParent && typeof d.debrisParent.remove === 'function') {
+            d.debrisParent.remove(d.mesh);
+        }
+        vehicleDebris.splice(i, 1);
+    }
+}
+
+function removeVehicleDebrisByMesh(mesh) {
+    if (!mesh) return;
+    for (let i = vehicleDebris.length - 1; i >= 0; i--) {
+        const d = vehicleDebris[i];
+        if (d.mesh !== mesh) continue;
+        if (d.debrisParent && d.mesh.parent === d.debrisParent && typeof d.debrisParent.remove === 'function') {
+            d.debrisParent.remove(d.mesh);
+        }
         vehicleDebris.splice(i, 1);
     }
 }
@@ -1177,6 +1191,7 @@ function clearVehicleDebris(carId) {
 function spawnWheelDebris(car, wheelInfo) {
     const mesh = wheelInfo && wheelInfo.mesh;
     if (!mesh || !World.scene || typeof World.scene.add !== 'function') return;
+    removeVehicleDebrisByMesh(mesh);
     if (mesh.parent && typeof mesh.parent.remove === 'function') mesh.parent.remove(mesh);
     if (mesh.position && typeof mesh.position.set === 'function') mesh.position.set(wheelInfo.x, wheelInfo.y, wheelInfo.z);
     if (mesh.quaternion && wheelInfo.quaternion && typeof mesh.quaternion.copy === 'function') mesh.quaternion.copy(wheelInfo.quaternion);
@@ -1184,6 +1199,7 @@ function spawnWheelDebris(car, wheelInfo) {
     vehicleDebris.push({
         carId: car.id,
         mesh,
+        debrisParent: World.scene,
         vx: (Number(car.vx) || 0) * 0.55 + (Math.random() - 0.5) * 3,
         vz: (Number(car.vz) || 0) * 0.55 + (Math.random() - 0.5) * 3,
         vy: 2.2 + Math.random() * 2.4,
@@ -1201,7 +1217,9 @@ function updateVehicleDebris(dt) {
         const d = vehicleDebris[i];
         d.age += step;
         if (d.age > DEBRIS_TTL_SEC) {
-            if (d.mesh && d.mesh.parent && typeof d.mesh.parent.remove === 'function') d.mesh.parent.remove(d.mesh);
+            if (d.mesh && d.debrisParent && d.mesh.parent === d.debrisParent && typeof d.debrisParent.remove === 'function') {
+                d.debrisParent.remove(d.mesh);
+            }
             vehicleDebris.splice(i, 1);
             continue;
         }
@@ -1238,6 +1256,9 @@ function syncVehicleDamageVisual(car) {
     if (!car || !car.group) return;
     const lost = getDetachedWheels(car);
     const result = applyVehicleDamageMesh(car, lost);
+    if (result.wheelsRestored) {
+        for (const wheelInfo of result.wheelsRestored) removeVehicleDebrisByMesh(wheelInfo.mesh);
+    }
     for (const wheelInfo of result.wheelsLost) spawnWheelDebris(car, wheelInfo);
 }
 
@@ -1322,7 +1343,10 @@ export function updateWorldVehicles(dt, worldMap = null) {
         ? [...World.vehicles, ...GAME_STATE.policeCars.values()]
         : World.vehicles;
     const events = stepWorldVehiclePhysics(allVehicles, dt, PhysicsEngine, bounds, GAME_STATE.inVehicle, input);
-    const damagedCars = registerCrashDamage(events);
+    const damagedCars = registerCrashDamage(
+        events,
+        (GAME_STATE.isConnected || GAME_STATE.isReconnecting) ? { authoritativeCar: GAME_STATE.inVehicle || null } : undefined
+    );
 
     // Trigger crash audio & particle effects for high-energy collisions
     for (const ev of events) {
@@ -1342,7 +1366,6 @@ export function updateWorldVehicles(dt, worldMap = null) {
             World.spawnDriftSmoke(worldX, worldZ);
             World.spawnDriftSmoke(worldX, worldZ);
         }
-        syncVehicleDamageVisual(car);
     }
 
     // Sync visuals and auxiliary behaviors
