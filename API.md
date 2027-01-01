@@ -109,7 +109,8 @@ Immediately following the `join` broadcast, the server synchronizes the current 
    - **Pedestrian**: Outbound pedestrian movement message (`mode: "pedestrian"`, `anim`, `vx`, `vz`, `yaw`, etc.).
    - **Driving**: Outbound driving movement message (`mode: "driving"`, `car_id`, etc.).
 3. **Police World State**: A `police_state` snapshot containing current `foot_cops` and `police_cars` positions, velocities, states, and siren/light states.
-4. **Active Police Encounter (Reconnect / `4408` replacement)**: If the reconnecting player has an unresolved `police_encounter_start`, the server re-sends it immediately after `police_state`.
+4. **AutoService World State**: An `autoservice_state` snapshot (always sent on join/reconnect, including when idle with empty `active_cars`/`locked_cars`) so clients clear any stale local service locks and complete the baseline.
+5. **Active Fine Stop / Police Encounter (Reconnect / `4408` replacement)**: If the reconnecting player has an unresolved `police_fine_stop` or `police_encounter_start`, the server re-sends it immediately after `autoservice_state`.
 
 Vehicles that have not been moved remain at their default client-side spawn positions.
 
@@ -241,18 +242,62 @@ arrays, non-numeric elements (including `null`), non-finite values, and out-of-b
 values are rejected. Ordinary MessagePack integers and floats are accepted (clients
 canonicalize `x, z, r, poleR, nx, nz` to 3 decimals and `depth, bend` to 4 decimals).
 
-Omitting `dents` means the car is undamaged (including older clients or after a
-vehicle reset). The server stores `dents: nil` when omitted and omits empty slices
-with `omitempty` on outbound messages; remote clients clear local damage whenever
-`dents` is absent on an accepted driving or parked update. Accepted records are
-deep-copied on ingress, storage, and snapshots, and echoed in baselines, occupancy
-updates, and parking broadcasts so remote clients rebuild the same deformation
-deterministically.
+Vehicle damage is **server-owned and monotonic**: omitting or reducing `dents` on an
+ordinary driving update does **not** clear or reduce existing server damage; the server
+preserves authoritative `dents`, pins immobilized vehicles (`>= 2` road wheels lost or
+severity `>= 0.92`) in place, and sends the reconciled authoritative update back to the
+driver. Only an accepted «Автосервис Темп» repair (or server-side automatic recovery)
+clears `dents`. Empty slices are omitted with `omitempty` on outbound messages; remote
+clients clear local damage whenever `dents` is absent on an authoritative parked,
+repaired, or baseline update. Accepted records are deep-copied on ingress, storage, and
+snapshots, and echoed in baselines, occupancy updates, and parking broadcasts so remote
+clients rebuild the same deformation deterministically.
 
-> **Authority note**: Dent generation and damage driving penalties are currently
-> client-reported for the locally driven vehicle only (parked, remote, and police
-> vehicles are not locally damaged while connected). Full server-authoritative
-> collision damage is a future step.
+> **Authority note**: Initial dent accumulation on impacts is still reported by the
+> locally driven vehicle (parked, remote, and police vehicles are not locally damaged
+> while connected), while existing damage retention, immobilization pinning, and repair
+> clearing are enforced authoritatively by the server.
+
+---
+
+### «Автосервис Темп» Repair & Towing Protocol
+
+#### `service_repair_request` (Client → Server)
+
+Requests repair or towing of a damaged player vehicle at «Автосервис Темп» (`x: 252, z: -142`):
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `type` | `string` | Yes | `"service_repair_request"` (strict MessagePack string, no binary encoding) |
+| `car_id` | `string` | Yes | Target player vehicle ID (strict UTF-8 string, trimmed `1..64` runes, no control chars; rejects `police_car*` and `tow_truck*`) |
+| `tow` | `bool` | Yes | `false` for drive-in repair inside bay zone (radius `14m` around `(246, -142)`); `true` to dispatch tow truck for an immobilized vehicle (`>= 2` road wheels lost or severity `>= 0.92`) |
+
+Additional validation rules:
+- Duplicate keys, non-string keys, binary-encoded string values, null/malformed field types, and trailing bytes are rejected.
+- Player must have an established `h.users` state and either be the authoritative driver (`car.Driver == username` and `uState.CarID == car_id`) or a pedestrian within `12m` of the vehicle (`AutoServicePlayerTowMax`).
+- Active police fine stops or unresolved encounters reject the request before charging.
+- Repair costs scale linearly with damage severity (`10,000`–`100,000 ₽`, rounded to `500 ₽`). Player-requested towing adds a `+5,000 ₽` surcharge (balance update reasons: `"autoservice_repair"` or `"autoservice_tow_repair"` with `car_id` as `source_id`). Abandoned immobilized cars are automatically towed and repaired free of charge after `5` minutes (even with `0` connected clients).
+
+#### `service_repair_result` (Server → Requesting Client)
+
+Reports acceptance or rejection:
+
+`{ type: "service_repair_result", car_id, accepted, tow, repair_cost, tow_fee, total_cost, money, message, exit_x?, exit_z?, exit_yaw? }`
+
+When a seated driver is safely exited upon acceptance, the server computes a collider- and bounds-validated exit pose and includes `exit_x`, `exit_z`, and `exit_yaw` (`omitempty`).
+
+#### `autoservice_state` (Server → All Clients & Baseline)
+
+Always sent immediately after `police_state` on join/reconnect (even when idle with empty `active_cars`/`locked_cars`; idle standby home is `x: 234, y: 0.02, z: -154.5, yaw: -π/2`), and broadcast at ~`10 Hz` while active or on state transitions:
+
+`{ type: "autoservice_state", sequence, tow_truck: { id, x, y, z, yaw, speed, state, target_car_id?, beacon }, active_cars: [{ car_id, phase, x, y, z, yaw, speed }], locked_cars: [car_id...], queue_len }`
+
+- `sequence`: monotonically increasing `uint64`; clients drop snapshots with `sequence < lastSequence` (reset on new baseline).
+- `tow_truck.state`: `"idle" | "en_route" | "loading" | "returning" | "unloading" | "returning_home"`.
+- `tow_truck.target_car_id`: optional (`omitempty` when empty).
+- `active_cars[].phase`: `"queued" | "towing" | "repairing" | "exiting"`.
+- All coordinates are world metres (`Y` preserves each vehicle's model ground offset; flatbed deck height is `0.9375 + groundY`).
+- When repair finishes in the bay, the server clears `dents`, broadcasts a clean driverless `move` snapshot (`RepairedCars`) **before** publishing the `autoservice_state` snapshot with `phase: "exiting"`, drives the car autonomously out of the bay into the next free non-overlapping courtyard parking slot (primary row `z = -129.5`, overflow rows `z = -135.5` and `z = -151.5`), unlocks it, and broadcasts the final parked `move` message (`ParkedCars`). Both transition events carry captured `CarState` snapshots so large simulation steps preserve intermediate exiting poses.
 
 Older clients ignore extra outbound fields. New clients can use arrival timestamps
 and heading-based velocity for older servers. Remove these migration fallbacks
@@ -440,8 +485,8 @@ Broadcast whenever a player's authoritative wallet changes (e.g., dialogue fine 
 | `username` | `string` | Target player username |
 | `money` | `int64` | New authoritative balance (always serialized, including `0` and negative values) |
 | `delta` | `int64` | Signed balance change (negative for fines; always serialized) |
-| `reason` | `string` | Change reason (`"police_fine"`, `"speeding_fine"`) |
-| `source_id` | `string` | *(Optional)* Originating cop or police car ID |
+| `reason` | `string` | Change reason (`"police_fine"`, `"speeding_fine"`, `"autoservice_repair"`, `"autoservice_tow_repair"`) |
+| `source_id` | `string` | *(Optional)* Originating cop, police car ID, or serviced vehicle `car_id` |
 
 #### Police World State (`police_state`, Server -> Clients)
 
@@ -620,7 +665,7 @@ Broadcast when a 3-circle heavy rigid-body collision (`4200 kg` police car vs `1
 ```
 
 #### Server-Reserved Message Types
-Clients are strictly prohibited from sending server-originated message types. Sending any of `join`, `leave`, `cannon_shot`, `balance_update`, `police_state`, `police_encounter_start`, `police_encounter_result`, `police_fine_stop`, `police_chase`, or `vehicle_impulse` from a client returns `type: "error"` containing `"server reserved"` without mutating world state.
+Clients are strictly prohibited from sending server-originated message types. Sending any of `join`, `leave`, `cannon_shot`, `balance_update`, `police_state`, `police_encounter_start`, `police_encounter_result`, `police_fine_stop`, `police_chase`, `vehicle_impulse`, `autoservice_state`, or `service_repair_result` from a client returns `type: "error"` containing `"server reserved"` without mutating world state.
 
 #### Non-Driveable Police Vehicles
 Police car IDs (`police_car_*`) are excluded from `world_map.json` `vehicles[]` and `Hub.allowedCars`. Any client `move` (`mode: "driving"`) targeting `police_car*` is rejected with `type: "error"` (`op: "move"`, `"cannot drive police vehicle"`).

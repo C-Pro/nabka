@@ -1,6 +1,6 @@
 import { renderVehiclePose, resetVehiclePose, VehicleSnapshotBuffer, smoothingAlpha } from './vehicle-motion.js';
 import { dressOfficer } from './christmas.js';
-import { GAME_STATE, isGameplayInputSuspended, applyPoliceStateSnapshot, isLocalPlayerChased, resetPoliceState, getVehicleBanRemainingSec, formatBanCountdown, getLocalChaseType } from './state.js';
+import { GAME_STATE, isGameplayInputSuspended, applyPoliceStateSnapshot, isLocalPlayerChased, resetPoliceState, getVehicleBanRemainingSec, formatBanCountdown, getLocalChaseType, applyAutoServiceStateSnapshot, resetAutoServiceState } from './state.js';
 import { PhysicsEngine, WorldVehiclePhysics, stepWorldVehiclePhysics, getVehicleCollisionCircles, getMinVehicleCircleGap, applyVehicleImpulse, POLICE_CAR_SPECS, SEA_SURFACE_Y, getWaterDepthAt, getTargetSwimY, MIN_SWIM_X, SHORE_X } from './physics.js';
 import { TextureFactory } from './textures.js';
 import { SoundManager, computePoliceSirenAcoustics } from './audio.js';
@@ -1012,6 +1012,9 @@ export function createJDMCar(name, colorHex, x, z, rotY = 0, onToggleDrive = nul
             if (banSec > 0) {
                 return `🚫 Запрет на эксплуатацию ${name} (${formatBanCountdown(banSec)})`;
             }
+            if (carObj.isServiceControlled || (GAME_STATE.serviceLockedCars instanceof Set && GAME_STATE.serviceLockedCars.has(carObj.id))) {
+                return `🔧 ${name} на обслуживании в «Автосервис Темп»`;
+            }
             if (carObj.remoteDriver) {
                 return `За рулём ${name} сейчас @${carObj.remoteDriver}`;
             }
@@ -1024,6 +1027,10 @@ export function createJDMCar(name, colorHex, x, z, rotY = 0, onToggleDrive = nul
             const banSec = getVehicleBanRemainingSec(GAME_STATE, carObj.id);
             if (banSec > 0) {
                 showToast(`🚫 На ${carObj.name} наложен запрет на эксплуатацию транспортного средства (${formatBanCountdown(banSec)})`, 'red', 3500);
+                return;
+            }
+            if (carObj.isServiceControlled || (GAME_STATE.serviceLockedCars instanceof Set && GAME_STATE.serviceLockedCars.has(carObj.id))) {
+                showToast(`🔧 ${carObj.name} на обслуживании в «Автосервис Темп»`, 'amber', 3000);
                 return;
             }
             if (carObj.remoteDriver && carObj.remoteDriver !== GAME_STATE.username) {
@@ -1132,6 +1139,10 @@ export function toggleVehicleDrive(carObj, onSendSnapshot = null, options = {}) 
         const banSec = !force ? getVehicleBanRemainingSec(GAME_STATE, carObj.id) : 0;
         if (banSec > 0) {
             showToast(`🚫 На ${carObj.name} наложен запрет на эксплуатацию транспортного средства (${formatBanCountdown(banSec)})`, 'red', 3500);
+            return false;
+        }
+        if (!force && (carObj.isServiceControlled || (GAME_STATE.serviceLockedCars instanceof Set && GAME_STATE.serviceLockedCars.has(carObj.id)))) {
+            showToast(`🔧 ${carObj.name} на обслуживании в «Автосервис Темп»`, 'amber', 3000);
             return false;
         }
         if (carObj.remoteDriver && carObj.remoteDriver !== GAME_STATE.username) {
@@ -1411,6 +1422,14 @@ export function updateWorldVehicles(dt, worldMap = null) {
                 car.group.position.x = pose.x;
                 car.group.position.z = pose.z;
                 car.group.rotation.y = pose.yaw;
+            }
+        } else if (car.isServiceControlled) {
+            if (car.group && car.group.position) {
+                car.group.position.set(car.x, car.y, car.z);
+                car.group.rotation.y = car.yaw;
+            }
+            if (car.servicePhase === 'repairing' && Math.random() < dt * 4) {
+                World.spawnDriftSmoke(car.x, car.z);
             }
         } else if (car.remoteDriver && car.netTarget) {
             car.group.position.set(car.x, car.y, car.z);
@@ -2307,5 +2326,241 @@ export function clearPoliceEntities() {
         }
     }
     resetPoliceState(GAME_STATE);
+}
+
+const TOW_TRUCK_FLATBED_OFFSET = -1.3;
+const TOW_TRUCK_FLATBED_DECK_Y = 0.9375;
+
+function finiteOr(v, fallback) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+}
+
+function setupTowTruckBeacons(group) {
+    const leftMats = [];
+    const rightMats = [];
+    if (!group || typeof group.getObjectByName !== 'function') {
+        return { beaconLeftMats: leftMats, beaconRightMats: rightMats };
+    }
+    const collectBeaconMats = (node, out) => {
+        if (!node) return;
+        const applyMat = (obj) => {
+            if (!obj || !obj.material) return;
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            const cloned = mats.map((m) => {
+                if (!m) return m;
+                const copy = typeof m.clone === 'function' ? m.clone() : m;
+                if (copy.emissive && typeof copy.emissive.setHex === 'function') {
+                    copy.emissive.setHex(0xff9500);
+                } else if (copy.emissive && typeof copy.emissive.set === 'function') {
+                    copy.emissive.set(0xff9500);
+                } else if (!copy.emissive) {
+                    copy.emissive = { r: 1, g: 0.58, b: 0 };
+                }
+                if (copy.emissiveIntensity === undefined) copy.emissiveIntensity = 0.05;
+                out.push(copy);
+                return copy;
+            });
+            obj.material = Array.isArray(obj.material) ? cloned : cloned[0];
+        };
+        applyMat(node);
+        if (typeof node.traverse === 'function') {
+            node.traverse((child) => {
+                if (child !== node) applyMat(child);
+            });
+        }
+    };
+    collectBeaconMats(group.getObjectByName('beacon_left'), leftMats);
+    collectBeaconMats(group.getObjectByName('beacon_right'), rightMats);
+    return { beaconLeftMats: leftMats, beaconRightMats: rightMats };
+}
+
+export function replicateAutoServiceState(msg) {
+    const res = applyAutoServiceStateSnapshot(GAME_STATE, msg);
+    if (!res.applied) return false;
+
+    const tt = res.towTruck;
+    if (tt) {
+        let truck = GAME_STATE.towTruck;
+        if (!truck) {
+            truck = {
+                id: tt.id || 'tow_truck_0',
+                x: finiteOr(tt.x, 234),
+                y: finiteOr(tt.y, 0.02),
+                z: finiteOr(tt.z, -154.5),
+                yaw: finiteOr(tt.yaw, -Math.PI / 2),
+                speed: finiteOr(tt.speed, 0),
+                state: tt.state || 'idle',
+                beacon: Boolean(tt.beacon),
+                target_car_id: tt.target_car_id || '',
+                group: null,
+                beaconLeftMats: [],
+                beaconRightMats: []
+            };
+            if (typeof THREE !== 'undefined' && World.scene) {
+                const g = ModelLoader.instantiate('models/tow_truck.glb', () => ModelBuilders.tow_truck(truck.id));
+                g.position.set(truck.x, truck.y, truck.z);
+                if (g.rotation) g.rotation.y = truck.yaw;
+                truck.group = g;
+                const { beaconLeftMats, beaconRightMats } = setupTowTruckBeacons(g);
+                truck.beaconLeftMats = beaconLeftMats;
+                truck.beaconRightMats = beaconRightMats;
+                World.scene.add(g);
+            }
+            GAME_STATE.towTruck = truck;
+        }
+        truck.targetX = finiteOr(tt.x, truck.x);
+        truck.targetY = finiteOr(tt.y, 0.02);
+        truck.targetZ = finiteOr(tt.z, truck.z);
+        truck.targetYaw = finiteOr(tt.yaw, truck.yaw);
+        truck.speed = finiteOr(tt.speed, 0);
+        truck.state = tt.state || 'idle';
+        truck.beacon = Boolean(tt.beacon);
+        truck.target_car_id = tt.target_car_id || '';
+    }
+
+    const activeById = new Map();
+    for (const ac of res.activeCars) {
+        if (ac && ac.car_id) activeById.set(String(ac.car_id), ac);
+    }
+    if (Array.isArray(World.vehicles)) {
+        for (const car of World.vehicles) {
+            const ac = activeById.get(car.id);
+            const fallbackY = (car.spawnY !== undefined && Number.isFinite(car.spawnY)) ? car.spawnY : 0.02;
+            if (ac) {
+                const wasServiceControlled = Boolean(car.isServiceControlled);
+                car.isServiceControlled = true;
+                car.servicePhase = ac.phase || 'queued';
+                if (ac.phase === 'exiting' && Array.isArray(car.dents) && car.dents.length > 0) {
+                    car.dents = [];
+                    syncVehicleDamageVisual(car);
+                }
+                car.remoteDriver = null;
+                car.netTarget = null;
+                car.targetX = finiteOr(ac.x, car.x);
+                car.targetY = finiteOr(ac.y, fallbackY);
+                car.targetZ = finiteOr(ac.z, car.z);
+                car.targetYaw = finiteOr(ac.yaw, car.yaw);
+                car.speed = finiteOr(ac.speed, 0);
+                car.vx = car.vz = car.yawRate = 0;
+                car.isAwake = false;
+                if (!wasServiceControlled) {
+                    car.x = car.targetX;
+                    car.y = car.targetY;
+                    car.z = car.targetZ;
+                    car.yaw = car.targetYaw;
+                    if (car.group && car.group.position) {
+                        car.group.position.set(car.x, car.y, car.z);
+                        if (car.group.rotation) car.group.rotation.y = car.yaw;
+                    }
+                }
+                if (GAME_STATE.inVehicle === car) {
+                    toggleVehicleDrive(car, null, { force: true, skipSnapshot: true });
+                }
+            } else if (car.isServiceControlled) {
+                car.isServiceControlled = false;
+                car.servicePhase = null;
+                car.targetX = car.targetY = car.targetZ = car.targetYaw = undefined;
+            }
+        }
+    }
+    return true;
+}
+
+export function updateAutoServiceEntities(dt, elapsed = 0) {
+    const safeDt = Math.min(0.1, Math.max(0, Number(dt) || 0));
+    const alpha = 1 - Math.exp(-12 * safeDt);
+
+    // 1. Update tow truck FIRST so any car loaded on its flatbed tracks the interpolated truck pose rigidly.
+    let truck = GAME_STATE.towTruck;
+    if (!truck && typeof THREE !== 'undefined' && World.scene) {
+        truck = {
+            id: 'tow_truck_0',
+            x: 234, y: 0.02, z: -154.5, yaw: -Math.PI / 2,
+            targetX: 234, targetY: 0.02, targetZ: -154.5, targetYaw: -Math.PI / 2,
+            speed: 0, state: 'idle', beacon: false, target_car_id: '',
+            group: null, beaconLeftMats: [], beaconRightMats: []
+        };
+        const g = ModelLoader.instantiate('models/tow_truck.glb', () => ModelBuilders.tow_truck(truck.id));
+        g.position.set(truck.x, truck.y, truck.z);
+        if (g.rotation) g.rotation.y = truck.yaw;
+        truck.group = g;
+        const { beaconLeftMats, beaconRightMats } = setupTowTruckBeacons(g);
+        truck.beaconLeftMats = beaconLeftMats;
+        truck.beaconRightMats = beaconRightMats;
+        World.scene.add(g);
+        GAME_STATE.towTruck = truck;
+    }
+    if (truck) {
+        if (Number.isFinite(truck.targetX)) {
+            truck.x += (truck.targetX - truck.x) * alpha;
+            truck.y += (truck.targetY - truck.y) * alpha;
+            truck.z += (truck.targetZ - truck.z) * alpha;
+            const diff = Math.atan2(Math.sin(truck.targetYaw - truck.yaw), Math.cos(truck.targetYaw - truck.yaw));
+            truck.yaw += diff * alpha;
+        }
+        if (truck.group && truck.group.position) {
+            truck.group.position.set(truck.x, truck.y, truck.z);
+            if (truck.group.rotation) truck.group.rotation.y = truck.yaw;
+        }
+        const flash = Math.floor(elapsed * 5) % 2 === 0;
+        const leftIntensity = truck.beacon ? (flash ? 2.8 : 0.15) : 0.05;
+        const rightIntensity = truck.beacon ? (!flash ? 2.8 : 0.15) : 0.05;
+        if (Array.isArray(truck.beaconLeftMats)) {
+            for (const m of truck.beaconLeftMats) {
+                if (m) m.emissiveIntensity = leftIntensity;
+            }
+        }
+        if (Array.isArray(truck.beaconRightMats)) {
+            for (const m of truck.beaconRightMats) {
+                if (m) m.emissiveIntensity = rightIntensity;
+            }
+        }
+    }
+
+    // 2. Update service-controlled cars. Loaded flatbed cars lock rigidly to the truck's interpolated transform.
+    if (Array.isArray(World.vehicles)) {
+        for (const car of World.vehicles) {
+            if (!car || !car.isServiceControlled) continue;
+            const onFlatbed = Boolean(
+                truck &&
+                car.servicePhase === 'towing' &&
+                truck.target_car_id === car.id &&
+                (truck.state === 'returning' || truck.state === 'unloading')
+            );
+            if (onFlatbed) {
+                const groundY = (car.spawnY !== undefined && Number.isFinite(car.spawnY)) ? car.spawnY : 0.02;
+                car.x = truck.x + Math.sin(truck.yaw) * TOW_TRUCK_FLATBED_OFFSET;
+                car.y = TOW_TRUCK_FLATBED_DECK_Y + groundY;
+                car.z = truck.z + Math.cos(truck.yaw) * TOW_TRUCK_FLATBED_OFFSET;
+                car.yaw = truck.yaw;
+            } else if (Number.isFinite(car.targetX)) {
+                car.x += (car.targetX - car.x) * alpha;
+                car.y += (car.targetY - car.y) * alpha;
+                car.z += (car.targetZ - car.z) * alpha;
+                const diff = Math.atan2(Math.sin(car.targetYaw - car.yaw), Math.cos(car.targetYaw - car.yaw));
+                car.yaw += diff * alpha;
+            }
+            if (car.group && car.group.position) {
+                car.group.position.set(car.x, car.y, car.z);
+                if (car.group.rotation) car.group.rotation.y = car.yaw;
+            }
+        }
+    }
+}
+
+export function clearAutoServiceEntities() {
+    const truck = GAME_STATE.towTruck;
+    if (truck && truck.group && truck.group.parent && typeof truck.group.parent.remove === 'function') {
+        truck.group.parent.remove(truck.group);
+    }
+    if (Array.isArray(World.vehicles)) {
+        for (const car of World.vehicles) {
+            car.isServiceControlled = false;
+            car.servicePhase = null;
+            car.targetX = car.targetY = car.targetZ = car.targetYaw = undefined;
+        }
+    }
+    resetAutoServiceState(GAME_STATE);
 }
 

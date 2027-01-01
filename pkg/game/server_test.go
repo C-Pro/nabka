@@ -83,7 +83,7 @@ func readNextMsg(t *testing.T, conn *websocket.Conn, timeout time.Duration) (map
 	return m, nil
 }
 
-// readNextMsgSkipPolice skips periodic/baseline police_state broadcasts for non-police protocol tests.
+// readNextMsgSkipPolice skips periodic/baseline police_state and autoservice_state broadcasts for non-police protocol tests.
 func readNextMsgSkipPolice(t *testing.T, conn *websocket.Conn, timeout time.Duration) (map[string]any, error) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -96,7 +96,7 @@ func readNextMsgSkipPolice(t *testing.T, conn *websocket.Conn, timeout time.Dura
 		if err != nil {
 			return nil, err
 		}
-		if msg["type"] == TypePoliceState {
+		if msg["type"] == TypePoliceState || msg["type"] == TypeAutoServiceState {
 			continue
 		}
 		return msg, nil
@@ -825,14 +825,14 @@ func TestSlowConsumerEviction(t *testing.T) {
 	defer hub.Stop()
 	hub.SetSimAutoTick(false)
 
-	// Client with tight buffer (join + police_state baseline = 2 slots)
+	// Client with tight buffer (join + police_state + autoservice_state baseline = 3 slots)
 	c1 := &Client{
 		Username: "fast",
 		send:     make(chan []byte, 16),
 	}
 	c2 := &Client{
 		Username: "slow",
-		send:     make(chan []byte, 2),
+		send:     make(chan []byte, 3),
 	}
 
 	if !hub.Register(c1) {
@@ -846,7 +846,7 @@ func TestSlowConsumerEviction(t *testing.T) {
 		for {
 			b := <-ch
 			var m map[string]any
-			if err := msgpack.Unmarshal(b, &m); err == nil && m["type"] == TypePoliceState {
+			if err := msgpack.Unmarshal(b, &m); err == nil && (m["type"] == TypePoliceState || m["type"] == TypeAutoServiceState) {
 				continue
 			}
 			return b
@@ -1993,6 +1993,10 @@ func TestJoinAndReconnect_MoneyAndPoliceBaseline(t *testing.T) {
 	if err != nil || ps2["type"] != TypePoliceState {
 		t.Fatalf("expected police_state after alice2 join, got %+v (err=%v)", ps2, err)
 	}
+	as2, err := readNextMsg(t, alice2, 2*time.Second)
+	if err != nil || as2["type"] != TypeAutoServiceState {
+		t.Fatalf("expected autoservice_state immediately after police_state on alice2 join, got %+v (err=%v)", as2, err)
+	}
 	enc2, err := readNextMsg(t, alice2, 2*time.Second)
 	if err != nil || enc2["type"] != TypePoliceEncounterStart || fmt.Sprint(enc2["encounter_id"]) != encID {
 		t.Fatalf("expected unresolved police_encounter_start %q re-sent on 4408 reconnect, got %+v (err=%v)", encID, enc2, err)
@@ -2466,6 +2470,10 @@ func TestMultiplayer_FineStopReconnect66666UnblockedAndBumpSplit(t *testing.T) {
 	defer alice2.Close()
 	_, _ = readNextMsg(t, alice2, 2*time.Second)                    // join
 	_, _ = readMsgOfType(t, alice2, TypePoliceState, 2*time.Second) // police_state
+	reAS, err := readNextMsg(t, alice2, 2*time.Second)
+	if err != nil || reAS["type"] != TypeAutoServiceState {
+		t.Fatalf("expected autoservice_state immediately after police_state on 4408 reconnect, got %+v (err=%v)", reAS, err)
+	}
 	reFS, err := readNextMsg(t, alice2, 2*time.Second)
 	if err != nil || reFS["type"] != TypePoliceFineStop {
 		t.Fatalf("expected preserved police_fine_stop on 4408 reconnect, got %+v (err=%v)", reFS, err)
@@ -2661,11 +2669,15 @@ func TestVehicleDentsMultiplayerLifecycleWS(t *testing.T) {
 		t.Fatalf("expected reconnect/late baseline to carry parked dents, got %+v", lateBase)
 	}
 
-	// 4. Older client (Bob) takes over parked wreck omitting dents -> clears dents server-side and for observers.
+	// 4. Older client (Bob) takes over parked wreck omitting dents -> server preserves authoritative dents (H2).
 	sendDriving(bob, "car_0", 3.0, 6.0, nil)
-	cleared := readCarMove(late, "car_0", "d_bob")
-	if _, hasDents := cleared["dents"]; hasDents {
-		t.Fatalf("expected omitted dents on takeover to clear server dents (omitempty), got %+v", cleared)
+	preserved := readCarMove(late, "car_0", "d_bob")
+	if preserved["dents"] == nil {
+		t.Fatalf("expected omitted dents on takeover to preserve authoritative server dents, got %+v", preserved)
+	}
+	reconciled := readCarMove(bob, "car_0", "d_bob")
+	if reconciled["dents"] == nil {
+		t.Fatalf("expected driver omitting dents to receive reconciled authoritative dents, got %+v", reconciled)
 	}
 }
 

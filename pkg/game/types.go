@@ -49,6 +49,9 @@ const (
 	TypePoliceChase           = "police_chase"
 	TypePoliceFineStop        = "police_fine_stop"
 	TypeVehicleImpulse        = "vehicle_impulse"
+	TypeAutoServiceState      = "autoservice_state"
+	TypeServiceRepairRequest  = "service_repair_request"
+	TypeServiceRepairResult   = "service_repair_result"
 )
 
 // Foot cop simulation states
@@ -383,6 +386,77 @@ type OutboundVehicleImpulseMsg struct {
 	PoliceMass  float64 `msgpack:"police_mass"`
 	PlayerMass  float64 `msgpack:"player_mass"`
 	Sequence    uint64  `msgpack:"sequence"`
+}
+
+// InboundServiceRepairRequestMsg represents a client request to repair or tow a vehicle.
+type InboundServiceRepairRequestMsg struct {
+	Type  string  `msgpack:"type"`
+	CarID *string `msgpack:"car_id"`
+	Tow   *bool   `msgpack:"tow"`
+}
+
+// ServiceRepairRequest holds a validated repair/tow request.
+type ServiceRepairRequest struct {
+	CarID string
+	Tow   bool
+}
+
+// TowTruckSnapshot describes the authoritative tow truck pose and state.
+type TowTruckSnapshot struct {
+	ID          string  `msgpack:"id"`
+	X           float64 `msgpack:"x"`
+	Y           float64 `msgpack:"y"`
+	Z           float64 `msgpack:"z"`
+	Yaw         float64 `msgpack:"yaw"`
+	Speed       float64 `msgpack:"speed"`
+	State       string  `msgpack:"state"`
+	TargetCarID string  `msgpack:"target_car_id,omitempty"`
+	Beacon      bool    `msgpack:"beacon"`
+}
+
+// AutoServiceActiveCar describes a car currently locked/moved by AutoService.
+type AutoServiceActiveCar struct {
+	CarID string  `msgpack:"car_id"`
+	Phase string  `msgpack:"phase"`
+	X     float64 `msgpack:"x"`
+	Y     float64 `msgpack:"y"`
+	Z     float64 `msgpack:"z"`
+	Yaw   float64 `msgpack:"yaw"`
+	Speed float64 `msgpack:"speed"`
+}
+
+// AutoServiceSnapshot captures immutable AutoService state for HubSnapshot.
+type AutoServiceSnapshot struct {
+	TowTruck   TowTruckSnapshot
+	ActiveCars []AutoServiceActiveCar
+	LockedCars []string
+	QueueLen   int
+}
+
+// OutboundAutoServiceStateMsg broadcasts authoritative tow truck & service bay state.
+type OutboundAutoServiceStateMsg struct {
+	Type       string                 `msgpack:"type"`
+	Sequence   uint64                 `msgpack:"sequence"`
+	TowTruck   TowTruckSnapshot       `msgpack:"tow_truck"`
+	ActiveCars []AutoServiceActiveCar `msgpack:"active_cars"`
+	LockedCars []string               `msgpack:"locked_cars"`
+	QueueLen   int                    `msgpack:"queue_len"`
+}
+
+// OutboundServiceRepairResultMsg reports acceptance/rejection of a repair/tow request.
+type OutboundServiceRepairResultMsg struct {
+	Type       string   `msgpack:"type"`
+	CarID      string   `msgpack:"car_id"`
+	Accepted   bool     `msgpack:"accepted"`
+	Tow        bool     `msgpack:"tow"`
+	RepairCost int64    `msgpack:"repair_cost"`
+	TowFee     int64    `msgpack:"tow_fee"`
+	TotalCost  int64    `msgpack:"total_cost"`
+	Money      int64    `msgpack:"money"`
+	Message    string   `msgpack:"message"`
+	ExitX      *float64 `msgpack:"exit_x,omitempty"`
+	ExitZ      *float64 `msgpack:"exit_z,omitempty"`
+	ExitYaw    *float64 `msgpack:"exit_yaw,omitempty"`
 }
 
 // CarState tracks the last seen world position and state of a vehicle.
@@ -955,6 +1029,130 @@ func ParsePoliceDialogueChoice(data []byte) (*PoliceDialogueChoiceRequest, error
 		EncounterID: encID,
 		OptionIndex: *in.OptionIndex,
 	}, nil
+}
+
+// ParseServiceRepairRequest decodes and strictly validates a client service_repair_request message.
+// Rejects binary-encoded strings, non-string keys, duplicate keys, null/malformed field types,
+// control characters, reserved vehicle IDs, and trailing bytes.
+func ParseServiceRepairRequest(data []byte) (*ServiceRepairRequest, error) {
+	if err := ValidateMsgPackMap(data); err != nil {
+		return nil, err
+	}
+	reader := bytes.NewReader(data)
+	dec := msgpack.NewDecoder(reader)
+
+	mapLen, err := dec.DecodeMapLen()
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode service repair request map: %w", err)
+	}
+	if mapLen < 0 {
+		return nil, errors.New("service repair request must be a msgpack map")
+	}
+
+	seen := make(map[string]bool, mapLen)
+	var (
+		msgType  string
+		hasType  bool
+		carIDRaw string
+		hasCarID bool
+		towVal   bool
+		hasTow   bool
+	)
+
+	for i := 0; i < mapLen; i++ {
+		keyCode, err := dec.PeekCode()
+		if err != nil {
+			return nil, fmt.Errorf("failed to peek service repair request key: %w", err)
+		}
+		if !msgpcode.IsString(keyCode) {
+			return nil, errors.New("service repair request keys must be msgpack strings")
+		}
+		key, err := dec.DecodeString()
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode service repair request key: %w", err)
+		}
+		if !utf8.ValidString(key) {
+			return nil, errors.New("service repair request key must be valid UTF-8")
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate key %q in service repair request", key)
+		}
+		seen[key] = true
+
+		valCode, err := dec.PeekCode()
+		if err != nil {
+			return nil, fmt.Errorf("failed to peek value for key %q: %w", key, err)
+		}
+
+		switch key {
+		case "type":
+			if !msgpcode.IsString(valCode) {
+				return nil, errors.New("type must be a msgpack string")
+			}
+			s, err := dec.DecodeString()
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode type: %w", err)
+			}
+			if !utf8.ValidString(s) {
+				return nil, errors.New("type must be valid UTF-8")
+			}
+			msgType = s
+			hasType = true
+		case "car_id":
+			if !msgpcode.IsString(valCode) {
+				return nil, errors.New("car_id must be a msgpack string")
+			}
+			s, err := dec.DecodeString()
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode car_id: %w", err)
+			}
+			if !utf8.ValidString(s) {
+				return nil, errors.New("car_id must be valid UTF-8")
+			}
+			carIDRaw = s
+			hasCarID = true
+		case "tow":
+			if valCode != msgpcode.True && valCode != msgpcode.False {
+				return nil, errors.New("tow must be a boolean")
+			}
+			b, err := dec.DecodeBool()
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode tow: %w", err)
+			}
+			towVal = b
+			hasTow = true
+		default:
+			if err := dec.Skip(); err != nil {
+				return nil, fmt.Errorf("failed to skip unknown key %q: %w", key, err)
+			}
+		}
+	}
+
+	if reader.Len() > 0 {
+		return nil, errors.New("unexpected trailing bytes after service repair request")
+	}
+	if !hasType || msgType != TypeServiceRepairRequest {
+		return nil, fmt.Errorf("expected type %q, got %q", TypeServiceRepairRequest, msgType)
+	}
+	if !hasCarID {
+		return nil, errors.New("missing car_id")
+	}
+	carID := strings.TrimSpace(carIDRaw)
+	if carID == "" || !utf8.ValidString(carID) || utf8.RuneCountInString(carID) > 64 {
+		return nil, errors.New("car_id must be valid non-empty UTF-8 up to 64 characters")
+	}
+	for _, r := range carID {
+		if r < 32 || r == 127 {
+			return nil, errors.New("car_id contains invalid control characters")
+		}
+	}
+	if strings.HasPrefix(carID, "police_car") || strings.HasPrefix(carID, "tow_truck") {
+		return nil, errors.New("service repair is only available for player vehicles")
+	}
+	if !hasTow {
+		return nil, errors.New("missing tow flag")
+	}
+	return &ServiceRepairRequest{CarID: carID, Tow: towVal}, nil
 }
 
 // MarshalMsgPack wraps msgpack.Marshal

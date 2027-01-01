@@ -583,7 +583,8 @@ export const DEFAULT_LANDMARKS = [
     { id: 'lighthouse', name: 'Токаревский Маяк', model: 'models/lighthouse.glb', x: -105, y: -1.2, z: 125, rotY: 0, scale: 1, label: { text: '🚨 Токаревский Маяк', x: -105, y: 20, z: 125 } },
     { id: 'bridge_pylon_west', name: 'Западный пилон моста', model: 'models/bridge_pylon.glb', x: -35, y: 0, z: 235, rotY: 0, scale: 1 },
     { id: 'bridge_pylon_east', name: 'Восточный пилон моста', model: 'models/bridge_pylon.glb', x: 35, y: 0, z: 235, rotY: 0, scale: 1 },
-    { id: 'bridge_deck', name: 'Пролёт моста', model: 'models/bridge_deck.glb', x: 0, y: 24, z: 235, rotY: 0, scale: 1 }
+    { id: 'bridge_deck', name: 'Пролёт моста', model: 'models/bridge_deck.glb', x: 0, y: 24, z: 235, rotY: 0, scale: 1 },
+    { id: 'autoservice_temp', name: 'Автосервис «Темп»', model: 'models/autoservice_temp.glb', x: 252, y: 0, z: -142, rotY: 0, scale: 1, label: { text: '🔧 Автосервис «Темп»', x: 252, y: 8.2, z: -142 } }
 ];
 
 export function generateDefaultPromenadeProps() {
@@ -2170,6 +2171,53 @@ export const ModelBuilders = {
         return group;
     },
 
+    autoservice_temp() {
+        const group = new THREE.Group();
+        group.name = 'autoservice_temp';
+        const wallMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 });
+        const orangeMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.5 });
+        const roofMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 });
+        const north = new THREE.Mesh(new THREE.BoxGeometry(16, 6, 6.5), wallMat);
+        north.position.set(0, 3, -7.75);
+        group.add(north);
+        const south = new THREE.Mesh(new THREE.BoxGeometry(16, 6, 6.5), wallMat);
+        south.position.set(0, 3, 7.75);
+        group.add(south);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(2.5, 6, 9), wallMat);
+        back.position.set(6.75, 3, 0);
+        group.add(back);
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(16.8, 0.8, 22.8), roofMat);
+        roof.position.set(0, 6.4, 0);
+        group.add(roof);
+        const sign = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.8, 18), orangeMat);
+        sign.position.set(-8.2, 7.2, 0);
+        group.add(sign);
+        return group;
+    },
+
+    tow_truck(id = 'tow_truck') {
+        const group = new THREE.Group();
+        group.name = id;
+        const amberMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4, metalness: 0.25 });
+        const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75 });
+        const beaconMat = new THREE.MeshStandardMaterial({ color: 0xfb923c, emissive: 0xf59e0b, emissiveIntensity: 0.6 });
+        const cab = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.8, 2.2), amberMat);
+        cab.position.set(0, 1.7, 1.8);
+        group.add(cab);
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.25, 4.0), darkMat);
+        deck.position.set(0, 0.9, -1.4);
+        group.add(deck);
+        const bL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.28, 0.45), beaconMat.clone());
+        bL.name = 'beacon_left';
+        bL.position.set(-0.5, 2.75, 1.9);
+        group.add(bL);
+        const bR = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.28, 0.45), beaconMat.clone());
+        bR.name = 'beacon_right';
+        bR.position.set(0.5, 2.75, 1.9);
+        group.add(bR);
+        return group;
+    },
+
     police_car(id = 'police_car') {
         const group = new THREE.Group();
         group.name = id;
@@ -2327,6 +2375,8 @@ export const ModelLoader = {
             'models/npc.glb',
             'models/police_officer.glb',
             'models/police_car.glb',
+            'models/autoservice_temp.glb',
+            'models/tow_truck.glb',
             'models/seagull.glb',
             'models/sailboat_white.glb',
             'models/sailboat_blue.glb',

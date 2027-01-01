@@ -18,6 +18,14 @@ export const DENT_MIN_SPEED = 4.0; // approach speed in m/s (~14 km/h) needed to
 export const POLE_MIN_HEIGHT = 2.5;
 export const POLE_MAX_FOOTPRINT = 0.7; // half-extent of a narrow vertical obstacle (lamp, sign)
 
+export const IMMOBILIZE_TOTAL_THRESHOLD = 0.92;
+export const IMMOBILIZE_WHEEL_COUNT = 2;
+export const MIN_REPAIR_COST = 10000;
+export const MAX_REPAIR_COST = 100000;
+export const TOW_SERVICE_FEE = 5000;
+export const AUTOSERVICE_BAY = Object.freeze({ x: 246, z: -142, radius: 14 });
+export const AUTOSERVICE_EXIT_POS = Object.freeze({ x: 240, z: -135, yaw: Math.PI });
+
 export const WHEEL_LOCAL_POSITIONS = [
     [-1.15, 1.5],
     [1.15, 1.5],
@@ -34,7 +42,8 @@ const ZERO_EFFECTS = Object.freeze({
     engineFactor: 1,
     maxSpeedFactor: 1,
     dragAdd: 0,
-    steerPull: 0
+    steerPull: 0,
+    immobilized: false
 });
 
 const EMPTY_WHEELS_MASK = Object.freeze([false, false, false, false]);
@@ -447,26 +456,73 @@ export function registerCrashDamage(events, options = {}) {
 export function getVehicleDamageEffects(car) {
     const dents = car && car.dents;
     if (!Array.isArray(dents) || dents.length === 0) return ZERO_EFFECTS;
-    let effects = effectsCache.get(dents);
-    if (effects) return effects;
-    let total = 0;
-    let bendSum = 0;
-    let wrapped = false;
-    for (const d of dents) {
-        total += clamp((finiteOr(d.depth) / 0.6) * 0.55 + (Math.abs(finiteOr(d.bend)) / 1.15) * 0.45, 0, 1);
-        bendSum += finiteOr(d.bend);
-        if (Math.abs(finiteOr(d.bend)) > 0.45 || finiteOr(d.depth) > 0.45) wrapped = true;
+    const lost = getDetachedWheels(car);
+    let lostCount = 0;
+    for (let i = 0; i < lost.length; i++) {
+        if (lost[i]) lostCount++;
     }
-    total = Math.min(1, total);
-    effects = Object.freeze({
-        total,
-        engineFactor: Math.max(0.15, 1 - 0.62 * total - (wrapped ? 0.12 : 0)),
-        maxSpeedFactor: Math.max(0.25, 1 - 0.55 * total),
-        dragAdd: 0.6 + 2.2 * total,
-        steerPull: clamp(bendSum * 0.5, -0.65, 0.65)
-    });
-    effectsCache.set(dents, effects);
-    return effects;
+    let base = effectsCache.get(dents);
+    if (!base) {
+        let total = 0;
+        let bendSum = 0;
+        let wrapped = false;
+        for (const d of dents) {
+            total += clamp((finiteOr(d.depth) / 0.6) * 0.55 + (Math.abs(finiteOr(d.bend)) / 1.15) * 0.45, 0, 1);
+            bendSum += finiteOr(d.bend);
+            if (Math.abs(finiteOr(d.bend)) > 0.45 || finiteOr(d.depth) > 0.45) wrapped = true;
+        }
+        total = Math.min(1, total);
+        base = Object.freeze({
+            total,
+            engineFactor: Math.max(0.15, 1 - 0.62 * total - (wrapped ? 0.12 : 0)),
+            maxSpeedFactor: Math.max(0.25, 1 - 0.55 * total),
+            dragAdd: 0.6 + 2.2 * total,
+            steerPull: clamp(bendSum * 0.5, -0.65, 0.65),
+            immobilized: false
+        });
+        effectsCache.set(dents, base);
+    }
+    const immobilized = lostCount >= IMMOBILIZE_WHEEL_COUNT || base.total >= IMMOBILIZE_TOTAL_THRESHOLD;
+    if (!immobilized) return base;
+    return {
+        total: base.total,
+        engineFactor: 0,
+        maxSpeedFactor: 0,
+        dragAdd: 4.5,
+        steerPull: base.steerPull,
+        immobilized: true
+    };
+}
+
+/** True when a car is broken beyond mobility (lost >= 2 road wheels or severity >= 0.92). */
+export function isVehicleImmobilized(car) {
+    return Boolean(getVehicleDamageEffects(car).immobilized);
+}
+
+/** Compute repair cost (10,000..100,000 RUB rounded to 500) and tow quote matching Go server. */
+export function getVehicleRepairQuote(car) {
+    const dents = car && car.dents;
+    if (!Array.isArray(dents) || dents.length === 0) {
+        return {
+            damaged: false,
+            severity: 0,
+            immobilized: false,
+            repairCost: 0,
+            towFee: TOW_SERVICE_FEE,
+            totalWithTow: TOW_SERVICE_FEE
+        };
+    }
+    const effects = getVehicleDamageEffects(car);
+    const raw = MIN_REPAIR_COST + (MAX_REPAIR_COST - MIN_REPAIR_COST) * effects.total;
+    const repairCost = clamp(Math.round(raw / 500) * 500, MIN_REPAIR_COST, MAX_REPAIR_COST);
+    return {
+        damaged: true,
+        severity: effects.total,
+        immobilized: Boolean(effects.immobilized),
+        repairCost,
+        towFee: TOW_SERVICE_FEE,
+        totalWithTow: repairCost + TOW_SERVICE_FEE
+    };
 }
 
 /**

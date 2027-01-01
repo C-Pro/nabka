@@ -111,12 +111,18 @@ type cmdPoliceDialogueChoice struct {
 	choice *PoliceDialogueChoiceRequest
 }
 
-// HubSnapshot contains an immutable copy of cars, users, accounts, and police state.
+type cmdServiceRepairRequest struct {
+	sender *Client
+	req    *ServiceRepairRequest
+}
+
+// HubSnapshot contains an immutable copy of cars, users, accounts, police, and autoservice state.
 type HubSnapshot struct {
-	Cars     map[string]CarState
-	Users    map[string]UserState
-	Accounts map[string]int64
-	Police   PoliceSnapshot
+	Cars        map[string]CarState
+	Users       map[string]UserState
+	Accounts    map[string]int64
+	Police      PoliceSnapshot
+	AutoService AutoServiceSnapshot
 }
 
 type fortressCoords struct {
@@ -130,6 +136,7 @@ type Hub struct {
 	seasonClock    func() time.Time
 	sequence       uint64
 	policeSeq      uint64
+	autoServiceSeq uint64
 	started        time.Time
 	clients        map[string]*Client
 	cars           map[string]*CarState
@@ -138,6 +145,7 @@ type Hub struct {
 	sessions       map[string]*userSession
 	sessionTTL     time.Duration
 	allowedCars    map[string]struct{}
+	worldCfg       worldMapConfig
 	playerBounds   worldBoundsRect
 	fortress       fortressCoords
 	cannonCooldown time.Duration
@@ -145,6 +153,7 @@ type Hub struct {
 	noonFiredDate  string
 	nowFunc        func() time.Time
 	police         *PoliceManager
+	autoService    *AutoServiceManager
 	simAutoTick    bool
 	cmdCh          chan hubCmd
 
@@ -185,19 +194,19 @@ func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars
 	allowedMap := make(map[string]struct{})
 	if len(allowedCars) > 0 {
 		for _, c := range allowedCars {
-			if !strings.HasPrefix(c, "police_car") {
+			if !strings.HasPrefix(c, "police_car") && !strings.HasPrefix(c, "tow_truck") {
 				allowedMap[c] = struct{}{}
 			}
 		}
 	} else {
-		// Default to world vehicles defined in world_map.json (never police cars)
+		// Default to world vehicles defined in world_map.json (never police cars or tow trucks)
 		allowedMap["car_0"] = struct{}{}
 		allowedMap["car_1"] = struct{}{}
 		allowedMap["car_2"] = struct{}{}
 		allowedMap["car_3"] = struct{}{}
 		allowedMap["car_4"] = struct{}{}
 		for _, id := range worldCfg.vehicleIDs {
-			if !strings.HasPrefix(id, "police_car") {
+			if !strings.HasPrefix(id, "police_car") && !strings.HasPrefix(id, "tow_truck") {
 				allowedMap[id] = struct{}{}
 			}
 		}
@@ -221,11 +230,13 @@ func newHub(parentCtx context.Context, seasonClock func() time.Time, allowedCars
 		sessions:       make(map[string]*userSession),
 		sessionTTL:     defaultSessionTTL,
 		allowedCars:    allowedMap,
+		worldCfg:       worldCfg,
 		playerBounds:   worldCfg.playerBounds,
 		fortress:       worldCfg.fortress,
 		cannonCooldown: 2 * time.Second,
 		lastCannonFire: make(map[string]time.Time),
 		police:         pm,
+		autoService:    NewAutoServiceManagerWithWorld(worldCfg),
 		simAutoTick:    true,
 		cmdCh:          make(chan hubCmd, 2048),
 		ctx:            ctx,
@@ -788,6 +799,19 @@ func (h *Hub) run() {
 					continue
 				}
 
+				// 5b. Always send current authoritative autoservice_state baseline (even when idle)
+				if svcMsg, err := msgpack.Marshal(h.autoService.StateMsg(h.autoServiceSeq, h.cars)); err == nil {
+					select {
+					case c.client.send <- svcMsg:
+					default:
+						baselineFailed = true
+					}
+				}
+				if baselineFailed {
+					h.removeClientLocked(c.client, "slow consumer")
+					continue
+				}
+
 				// 6. Re-send unresolved fine stop and police encounter if preserved across 4408 replacement
 				if fs := h.police.ActiveFineStopFor(c.client.Username); fs != nil {
 					if fsMsg, err := msgpack.Marshal(*fs); err == nil {
@@ -973,6 +997,44 @@ func (h *Hub) run() {
 					}
 					continue
 				}
+				if h.autoService.IsCarLocked(c.move.CarID) {
+					errMsg, _ := msgpack.Marshal(OutboundErrorMsg{
+						Type:    TypeError,
+						Message: "машина на обслуживании в «Автосервис Темп»",
+						Op:      TypeMove,
+					})
+					select {
+					case c.sender.send <- errMsg:
+					default:
+					}
+					if trackedCar, ok := h.cars[c.move.CarID]; ok && trackedCar != nil {
+						if carMsg, err := msgpack.Marshal(OutboundDrivingMoveMsg{
+							Username:     trackedCar.Driver,
+							Type:         TypeMove,
+							Mode:         ModeDriving,
+							CarID:        trackedCar.CarID,
+							X:            trackedCar.X,
+							Y:            trackedCar.Y,
+							Z:            trackedCar.Z,
+							Speed:        trackedCar.Speed,
+							VX:           trackedCar.VX,
+							VZ:           trackedCar.VZ,
+							YawRate:      trackedCar.YawRate,
+							Sequence:     trackedCar.Sequence,
+							SampleTimeMS: trackedCar.SampleTimeMS,
+							Yaw:          trackedCar.Yaw,
+							Drift:        trackedCar.Drift,
+							Lights:       trackedCar.Lights,
+							Dents:        cloneVehicleDents(trackedCar.Dents),
+						}); err == nil {
+							select {
+							case c.sender.send <- carMsg:
+							default:
+							}
+						}
+					}
+					continue
+				}
 				if h.police.IsCarInFineStop(c.move.CarID) {
 					errMsg, _ := msgpack.Marshal(OutboundErrorMsg{
 						Type:    TypeError,
@@ -1025,7 +1087,9 @@ func (h *Hub) run() {
 				}
 
 				// 2. Reject conflicting drivers before replacing vehicle state
-				if currentCar, exists := h.cars[c.move.CarID]; exists {
+				var currentCar *CarState
+				if cc, exists := h.cars[c.move.CarID]; exists {
+					currentCar = cc
 					if currentCar.Driver != "" && currentCar.Driver != c.sender.Username {
 						if _, driverActive := h.clients[currentCar.Driver]; driverActive {
 							if uState, uExists := h.users[currentCar.Driver]; uExists && uState.Mode == ModeDriving && uState.CarID == c.move.CarID {
@@ -1058,6 +1122,30 @@ func (h *Hub) run() {
 								}
 								continue
 							}
+						}
+					}
+				}
+
+				// 2b. Server-owned monotonic vehicle damage & immobilized movement enforcement.
+				needsReconcile := false
+				if currentCar != nil {
+					if shouldPreserveServerDents(c.move.CarID, currentCar.Dents, c.move.Dents) {
+						c.move.Dents = cloneVehicleDents(currentCar.Dents)
+						needsReconcile = true
+					}
+					if IsVehicleImmobilized(c.move.CarID, currentCar.Dents) {
+						origX, origZ, origSpeed := c.move.X, c.move.Z, c.move.Speed
+						c.move.X = currentCar.X
+						c.move.Y = currentCar.Y
+						c.move.Z = currentCar.Z
+						c.move.Yaw = currentCar.Yaw
+						c.move.Speed = 0
+						c.move.VX = 0
+						c.move.VZ = 0
+						c.move.YawRate = 0
+						c.move.Drift = false
+						if math.Hypot(origX-currentCar.X, origZ-currentCar.Z) > 0.25 || math.Abs(origSpeed) > 0.5 {
+							needsReconcile = true
 						}
 					}
 				}
@@ -1115,6 +1203,13 @@ func (h *Hub) run() {
 				}
 
 				h.broadcastData(c.data, c.sender)
+				if needsReconcile && h.clients[c.sender.Username] == c.sender {
+					select {
+					case c.sender.send <- c.data:
+					default:
+						h.removeClientLocked(c.sender, "slow consumer")
+					}
+				}
 				h.police.OnPlayerEnteredVehicle(c.sender.Username, c.move.CarID)
 
 				if prevCar != nil {
@@ -1137,11 +1232,15 @@ func (h *Hub) run() {
 					accountsCopy[k] = v.Money
 				}
 				c.result <- HubSnapshot{
-					Cars:     carsCopy,
-					Users:    usersCopy,
-					Accounts: accountsCopy,
-					Police:   h.police.Snapshot(),
+					Cars:        carsCopy,
+					Users:       usersCopy,
+					Accounts:    accountsCopy,
+					Police:      h.police.Snapshot(),
+					AutoService: h.autoService.Snapshot(h.cars),
 				}
+
+			case *cmdServiceRepairRequest:
+				h.handleServiceRepairRequestLocked(c.sender, c.req)
 
 			case *cmdStepSimulation:
 				h.stepSimulationLocked(c.dt)
@@ -1350,20 +1449,48 @@ func (h *Hub) ensureAccountLocked(username string) *AccountState {
 	return acct
 }
 
-func (h *Hub) applyBalanceDeltaLocked(username string, delta int64, reason, sourceID string) int64 {
+func shouldPreserveServerDents(carID string, existing, incoming [][]float64) bool {
+	if len(existing) == 0 {
+		return false
+	}
+	if len(incoming) == 0 {
+		return true
+	}
+	if ComputeVehicleDamageTotal(incoming)+1e-4 < ComputeVehicleDamageTotal(existing) {
+		return true
+	}
+	if CountDetachedRoadWheels(carID, incoming) < CountDetachedRoadWheels(carID, existing) {
+		return true
+	}
+	if len(incoming) < len(existing) && len(existing) < MaxVehicleDents {
+		return true
+	}
+	return false
+}
+
+func (h *Hub) mutateBalanceLocked(username string, delta int64, reason, sourceID string) (int64, []byte) {
 	acct := h.ensureAccountLocked(username)
 	acct.Money += delta
-	if msgBytes, err := msgpack.Marshal(OutboundBalanceUpdateMsg{
+	msgBytes, err := msgpack.Marshal(OutboundBalanceUpdateMsg{
 		Type:     TypeBalanceUpdate,
 		Username: username,
 		Money:    acct.Money,
 		Delta:    delta,
 		Reason:   reason,
 		SourceID: sourceID,
-	}); err == nil {
+	})
+	if err != nil {
+		return acct.Money, nil
+	}
+	return acct.Money, msgBytes
+}
+
+func (h *Hub) applyBalanceDeltaLocked(username string, delta int64, reason, sourceID string) int64 {
+	money, msgBytes := h.mutateBalanceLocked(username, delta, reason, sourceID)
+	if len(msgBytes) > 0 {
 		h.broadcastData(msgBytes, nil)
 	}
-	return acct.Money
+	return money
 }
 
 func (h *Hub) buildChaseMsgLocked(ce PoliceChaseEvent) OutboundPoliceChaseMsg {
@@ -1408,7 +1535,14 @@ func (h *Hub) stepSimulationLocked(dt float64) {
 	if h.seasonClock != nil {
 		h.police.setChristmas(isChristmas(h.seasonClock()))
 	}
-	res := h.police.Step(dt, h.users, h.cars)
+	policeCars := make(map[string]*CarState, len(h.cars))
+	for cid, car := range h.cars {
+		if h.autoService.IsCarLocked(cid) {
+			continue
+		}
+		policeCars[cid] = car
+	}
+	res := h.police.Step(dt, h.users, policeCars)
 
 	for _, cid := range res.ForcedExitCars {
 		if car := h.cars[cid]; car != nil {
@@ -1479,6 +1613,287 @@ func (h *Hub) stepSimulationLocked(dt float64) {
 		if stateData, err := msgpack.Marshal(h.police.StateMsg(h.policeSeq)); err == nil {
 			h.broadcastData(stateData, nil)
 		}
+	}
+
+	svcOut := h.autoService.Step(dt, h.users, h.cars)
+	nowMS := math.Max(0, float64(h.now().Sub(h.started))/float64(time.Millisecond))
+	for _, snap := range svcOut.RepairedCars {
+		h.sequence++
+		snap.Sequence = h.sequence
+		snap.SampleTimeMS = nowMS
+		if liveCar := h.cars[snap.CarID]; liveCar != nil {
+			liveCar.Sequence = snap.Sequence
+			liveCar.SampleTimeMS = snap.SampleTimeMS
+		}
+		h.broadcastCarStateLocked(&snap)
+	}
+	for _, snap := range svcOut.ParkedCars {
+		h.sequence++
+		snap.Sequence = h.sequence
+		snap.SampleTimeMS = nowMS
+		if liveCar := h.cars[snap.CarID]; liveCar != nil {
+			liveCar.Sequence = snap.Sequence
+			liveCar.SampleTimeMS = snap.SampleTimeMS
+		}
+		h.broadcastCarStateLocked(&snap)
+	}
+	if svcOut.StateChanged && len(h.clients) > 0 {
+		h.autoServiceSeq++
+		if svcData, err := msgpack.Marshal(h.autoService.StateMsg(h.autoServiceSeq, h.cars)); err == nil {
+			h.broadcastData(svcData, nil)
+		}
+	}
+}
+
+// RequestVehicleService forwards a validated repair/tow request to the actor loop.
+func (h *Hub) RequestVehicleService(sender *Client, req *ServiceRepairRequest) {
+	if sender == nil || req == nil {
+		return
+	}
+	reqCopy := *req
+	select {
+	case h.cmdCh <- &cmdServiceRepairRequest{sender: sender, req: &reqCopy}:
+	case <-h.ctx.Done():
+	}
+}
+
+func (h *Hub) sendServiceResultLocked(client *Client, res OutboundServiceRepairResultMsg) {
+	if client == nil || h.clients[client.Username] != client {
+		return
+	}
+	b, err := msgpack.Marshal(res)
+	if err != nil {
+		return
+	}
+	select {
+	case client.send <- b:
+	default:
+		h.removeClientLocked(client, "slow consumer")
+	}
+}
+
+func (h *Hub) findSafeServiceExitPoseLocked(car *CarState, tow bool) (exitX, exitZ, exitYaw float64) {
+	const pedRadius = 0.55
+	type cand struct {
+		x, z, yaw float64
+	}
+	var cands []cand
+	if !tow {
+		cands = append(cands, cand{AutoServiceExitX, AutoServiceExitZ, AutoServiceExitYaw})
+	}
+	sinY, cosY := math.Sin(car.Yaw), math.Cos(car.Yaw)
+	perpX, perpZ := cosY, -sinY
+	cands = append(cands,
+		cand{car.X + perpX*2.8, car.Z + perpZ*2.8, car.Yaw},
+		cand{car.X - perpX*2.8, car.Z - perpZ*2.8, car.Yaw},
+		cand{car.X - sinY*3.4, car.Z - cosY*3.4, car.Yaw},
+		cand{car.X + sinY*3.4, car.Z + cosY*3.4, car.Yaw},
+	)
+	if tow {
+		cands = append(cands, cand{AutoServiceExitX, AutoServiceExitZ, AutoServiceExitYaw})
+	}
+	inBounds := func(x, z float64) bool {
+		if h.playerBounds.maxX <= h.playerBounds.minX || h.playerBounds.maxZ <= h.playerBounds.minZ {
+			return true
+		}
+		return x >= h.playerBounds.minX && x <= h.playerBounds.maxX && z >= h.playerBounds.minZ && z <= h.playerBounds.maxZ
+	}
+	for _, c := range cands {
+		if inBounds(c.x, c.z) && !pointHitsWorldColliders(c.x, c.z, pedRadius, h.worldCfg.colliders) {
+			return c.x, c.z, c.yaw
+		}
+	}
+	rx, rz := resolvePointAgainstWorldColliders(cands[0].x, cands[0].z, pedRadius, h.playerBounds, h.worldCfg.colliders)
+	return rx, rz, cands[0].yaw
+}
+
+func (h *Hub) handleServiceRepairRequestLocked(sender *Client, req *ServiceRepairRequest) {
+	if sender == nil || req == nil {
+		return
+	}
+	existing, ok := h.clients[sender.Username]
+	if !ok || existing != sender {
+		return
+	}
+	acct := h.ensureAccountLocked(sender.Username)
+	reject := func(msg string) {
+		h.sendServiceResultLocked(sender, OutboundServiceRepairResultMsg{
+			Type:     TypeServiceRepairResult,
+			CarID:    req.CarID,
+			Accepted: false,
+			Tow:      req.Tow,
+			Money:    acct.Money,
+			Message:  msg,
+		})
+	}
+
+	// 1. Validate police detention/encounter restrictions before charging.
+	if h.police.IsUserInFineStop(sender.Username) || h.police.ActiveEncounterFor(sender.Username) != nil {
+		reject("нельзя воспользоваться автосервисом во время общения с полицией")
+		return
+	}
+	if _, allowed := h.allowedCars[req.CarID]; !allowed {
+		reject("автомобиль не найден")
+		return
+	}
+	if h.police.IsCarInFineStop(req.CarID) {
+		reject("машина на проверке у ДПС")
+		return
+	}
+	car := h.cars[req.CarID]
+	if car == nil || len(car.Dents) == 0 {
+		reject("автомобиль не нуждается в ремонте")
+		return
+	}
+	if h.autoService.IsCarLocked(req.CarID) {
+		reject("автомобиль уже находится на обслуживании")
+		return
+	}
+	if car.Driver != "" && car.Driver != sender.Username {
+		reject("автомобиль занят другим игроком")
+		return
+	}
+
+	// 2. Require an established user state: either the authoritative driver or a nearby pedestrian.
+	uState := h.users[sender.Username]
+	if uState == nil {
+		reject("подойдите ближе к автомобилю")
+		return
+	}
+	isDrivingCar := uState.Mode == ModeDriving && uState.CarID == req.CarID && car.Driver == sender.Username
+	if !isDrivingCar {
+		if uState.Mode != ModePedestrian {
+			reject("сначала выйдите из другого автомобиля")
+			return
+		}
+		dist := math.Hypot(uState.X-car.X, uState.Z-car.Z)
+		if dist > AutoServicePlayerTowMax {
+			reject("подойдите ближе к автомобилю")
+			return
+		}
+	}
+
+	immobilized := IsVehicleImmobilized(req.CarID, car.Dents)
+	if req.Tow {
+		if !immobilized {
+			reject("автомобиль на ходу — доезжайте до «Автосервис Темп»")
+			return
+		}
+	} else {
+		distToBay := math.Hypot(car.X-AutoServiceZoneX, car.Z-AutoServiceZoneZ)
+		if distToBay > AutoServiceZoneRadius {
+			reject("подъедьте к «Автосервис Темп» для ремонта")
+			return
+		}
+	}
+
+	repairCost := ComputeRepairCost(car.Dents)
+	var towFee int64
+	if req.Tow {
+		towFee = TowServiceFee
+	}
+	totalCost := repairCost + towFee
+	if acct.Money < totalCost {
+		reject(fmt.Sprintf("недостаточно средств: нужно %d ₽", totalCost))
+		return
+	}
+
+	// 3. Complete ALL domain state mutations BEFORE any broadcast that can evict slow consumers.
+	reason := "autoservice_repair"
+	if req.Tow {
+		reason = "autoservice_tow_repair"
+	}
+	newMoney, balanceMsg := h.mutateBalanceLocked(sender.Username, -totalCost, reason, req.CarID)
+
+	var (
+		pedMsg      []byte
+		chaseEvents []PoliceChaseEvent
+		exitXPtr    *float64
+		exitZPtr    *float64
+		exitYawPtr  *float64
+	)
+	if isDrivingCar {
+		exitX, exitZ, exitYaw := h.findSafeServiceExitPoseLocked(car, req.Tow)
+		exitXPtr, exitZPtr, exitYawPtr = &exitX, &exitZ, &exitYaw
+		h.users[sender.Username] = &UserState{
+			Username: sender.Username,
+			Mode:     ModePedestrian,
+			X:        exitX,
+			Y:        0,
+			Z:        exitZ,
+			Yaw:      exitYaw,
+			Anim:     AnimIdle,
+		}
+		if b, err := msgpack.Marshal(OutboundPedestrianMoveMsg{
+			Username: sender.Username,
+			Type:     TypeMove,
+			Mode:     ModePedestrian,
+			X:        exitX,
+			Y:        0,
+			Z:        exitZ,
+			Yaw:      exitYaw,
+			Anim:     AnimIdle,
+		}); err == nil {
+			pedMsg = b
+		}
+		chaseEvents = h.police.OnPlayerExitedVehicle(sender.Username, req.CarID, exitX, exitZ)
+	}
+
+	var msgText string
+	if req.Tow {
+		h.autoService.EnqueueTow(car, false)
+		msgText = fmt.Sprintf("Эвакуатор «Темп» выехал! Ремонт %d ₽ + эвакуатор %d ₽", repairCost, towFee)
+	} else {
+		h.autoService.EnqueueDriveInRepair(car)
+		msgText = fmt.Sprintf("Автомобиль принят в ремонт в «Автосервис Темп» (%d ₽)", repairCost)
+	}
+
+	h.sequence++
+	car.Sequence = h.sequence
+	car.SampleTimeMS = math.Max(0, float64(h.now().Sub(h.started))/float64(time.Millisecond))
+	carSnap := cloneCarStateSnapshot(car)
+
+	// Pre-build police chase messages before broadcasting.
+	chasePayloads := make([][]byte, 0, len(chaseEvents))
+	for _, ce := range chaseEvents {
+		msg := h.buildChaseMsgLocked(ce)
+		if b, err := msgpack.Marshal(msg); err == nil {
+			chasePayloads = append(chasePayloads, b)
+		}
+	}
+
+	resultMsg := OutboundServiceRepairResultMsg{
+		Type:       TypeServiceRepairResult,
+		CarID:      req.CarID,
+		Accepted:   true,
+		Tow:        req.Tow,
+		RepairCost: repairCost,
+		TowFee:     towFee,
+		TotalCost:  totalCost,
+		Money:      newMoney,
+		Message:    msgText,
+		ExitX:      exitXPtr,
+		ExitZ:      exitZPtr,
+		ExitYaw:    exitYawPtr,
+	}
+
+	h.autoServiceSeq++
+	svcData, svcErr := msgpack.Marshal(h.autoService.StateMsg(h.autoServiceSeq, h.cars))
+
+	// 4. Broadcasts (safe even if sender is evicted during any send).
+	if len(balanceMsg) > 0 {
+		h.broadcastData(balanceMsg, nil)
+	}
+	if len(pedMsg) > 0 {
+		h.broadcastData(pedMsg, nil)
+	}
+	for _, cp := range chasePayloads {
+		h.broadcastData(cp, nil)
+	}
+	h.broadcastCarStateLocked(&carSnap)
+	h.sendServiceResultLocked(sender, resultMsg)
+	if svcErr == nil {
+		h.broadcastData(svcData, nil)
 	}
 }
 

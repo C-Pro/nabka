@@ -79,7 +79,7 @@ describe('JSON Data Schemas (world_map.json & npc_dialogues.json)', () => {
         expect(worldMap.vehicles.map(v => v.id)).toEqual(['car_0', 'car_1', 'car_2', 'car_3', 'car_4']);
         expect(worldMap.stalls.length).toBe(3);
         expect(worldMap.pois.length).toBe(10);
-        expect(Object.keys(worldMap.teleports).length).toBe(11);
+        expect(Object.keys(worldMap.teleports).length).toBe(12);
         expect(worldMap.zones.length).toBeGreaterThanOrEqual(5);
     });
 });

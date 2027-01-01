@@ -3,7 +3,7 @@ import { SoundManager } from './audio.js';
 import { World } from './world.js';
 import { Player, Dunya, toggleVehicleDrive } from './entities.js';
 import { MultiplayerClient, showChatBox, hideChatBox } from './network.js';
-import { showToast, closeNpcDialogue, dismissInteractionPrompt } from './ui.js';
+import { showToast, closeNpcDialogue, dismissInteractionPrompt, triggerAutoServiceAction } from './ui.js';
 
 export function triggerCurrentInteraction() {
     if (isGameplayInputSuspended()) return;
@@ -407,6 +407,8 @@ export function bindInputControls(worldMap = {}) {
         if (code === 'KeyF') Player.emote(MultiplayerClient);
         if (code === 'KeyV') handleCycleCamera();
         if (code === 'KeyH') handleToggleHeadlights();
+        if (code === 'KeyR' && !e.repeat && !(e.ctrlKey || e.metaKey || e.altKey)) triggerAutoServiceAction(false);
+        if (code === 'KeyT' && !e.repeat && !(e.ctrlKey || e.metaKey || e.altKey)) triggerAutoServiceAction(true);
     });
 
     window.addEventListener('keyup', (e) => {
@@ -897,6 +899,14 @@ export function bindInputControls(worldMap = {}) {
         btnInteractTrigger.addEventListener('click', () => {
             if (isGameplayInputSuspended()) return;
             triggerCurrentInteraction();
+        });
+    }
+
+    const btnAutoService = document.getElementById('btn-autoservice-action');
+    if (btnAutoService) {
+        btnAutoService.addEventListener('click', () => {
+            if (isGameplayInputSuspended()) return;
+            triggerAutoServiceAction();
         });
     }
 

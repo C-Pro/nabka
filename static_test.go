@@ -45,6 +45,8 @@ func TestStaticFS(t *testing.T) {
 		"models/berik.glb",
 		"models/police_officer.glb",
 		"models/police_car.glb",
+		"models/autoservice_temp.glb",
+		"models/tow_truck.glb",
 		"audio/ch1.mp3",
 		"audio/ch2.mp3",
 		"audio/ch3.mp3",

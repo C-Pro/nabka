@@ -22,6 +22,7 @@ function normalizeModelKey(modelUrl = '') {
  */
 export const DEFAULT_MODEL_BOUNDS = {
 'models/arbat_paving.glb': { minX: -14, maxX: 14, minY: -0.06, maxY: 0.06, minZ: -7, maxZ: 7 },
+    'models/autoservice_temp.glb': { minX: -10.5, maxX: 8.38, minY: 0, maxY: 8.75, minZ: -11.38, maxZ: 11.38 },
     'models/azimut_hotel.glb': { minX: -7.5, maxX: 7, minY: 0, maxY: 28, minZ: -15, maxZ: 15 },
     'models/bench.glb': { minX: -0.45, maxX: 0.45, minY: -0.325, maxY: 0.325, minZ: -1.3, maxZ: 1.3 },
     'models/berik.glb': { minX: -0.303, maxX: 0.303, minY: 0, maxY: 0.925, minZ: -0.578, maxZ: 0.559 },
@@ -69,6 +70,7 @@ export const DEFAULT_MODEL_BOUNDS = {
     'models/supra_restaurant.glb': { minX: -8.7, maxX: 5.5, minY: 0, maxY: 7.5, minZ: -6.5, maxZ: 6.5 },
     'models/tanker.glb': { minX: -3.5, maxX: 3.5, minY: -0.2, maxY: 10.25, minZ: -17.1, maxZ: 17.1 },
     'models/tiger_statue.glb': { minX: -1.8, maxX: 1.886, minY: 0, maxY: 2.35, minZ: -1.2, maxZ: 1.2 },
+    'models/tow_truck.glb': { minX: -1.31, maxX: 1.31, minY: 0, maxY: 2.94, minZ: -3.81, maxZ: 3.19 },
     'models/yacht_club_boathouse.glb': { minX: -3.5, maxX: 3.5, minY: -2.25, maxY: 2.25, minZ: -4.5, maxZ: 4.5 },
     'models/yacht_club_pier.glb': { minX: -15, maxX: 15, minY: -0.35, maxY: 0.35, minZ: -4, maxZ: 4 }
 };
@@ -104,6 +106,11 @@ export function getTargetSwimY(x, z = 0) {
  * Compound multi-box collider presets for models with complex boundaries (e.g. stadiums with gates).
  */
 export const DEFAULT_COMPOUND_COLLIDERS = {
+    'models/autoservice_temp.glb': [
+        { name: 'Северное крыло', minX: -8, maxX: 8, minY: 0, maxY: 6.5, minZ: -11, maxZ: -4.5 },
+        { name: 'Южное крыло', minX: -8, maxX: 8, minY: 0, maxY: 6.5, minZ: 4.5, maxZ: 11 },
+        { name: 'Восточная стена', minX: 5.5, maxX: 8, minY: 0, maxY: 6.5, minZ: -4.5, maxZ: 4.5 }
+    ],
     'models/dynamo_stadium.glb': [
         { name: 'Стены и Южная трибуна', minX: -18.625, maxX: -9.5, minY: 0, maxY: 9.5, minZ: -27.75, maxZ: 27.75 },
         { name: 'Стены и Северная трибуна / Манеж', minX: 9.5, maxX: 18, minY: 0, maxY: 9.5, minZ: -27.75, maxZ: 27.75 },
@@ -1133,7 +1140,7 @@ export function resolveVehicleToVehicleCollisions(cars, dt, nowMs = defaultNowMs
 
     for (let i = 0; i < cars.length; i++) {
         const carA = cars[i];
-        const readOnlyA = Boolean(carA.remoteDriver || carA.isServerControlled);
+        const readOnlyA = Boolean(carA.remoteDriver || carA.isServerControlled || carA.isServiceControlled);
         const rawMassA = Number(carA.mass);
         const invMassA = carA.remoteDriver ? 0 : ((Number.isFinite(rawMassA) && rawMassA > 10.0) ? (1 / rawMassA) : (1 / CAR_SPECS.mass));
         const rawIA = Number(carA.inertia);
@@ -1141,7 +1148,7 @@ export function resolveVehicleToVehicleCollisions(cars, dt, nowMs = defaultNowMs
 
         for (let j = i + 1; j < cars.length; j++) {
             const carB = cars[j];
-            const readOnlyB = Boolean(carB.remoteDriver || carB.isServerControlled);
+            const readOnlyB = Boolean(carB.remoteDriver || carB.isServerControlled || carB.isServiceControlled);
             if (readOnlyA && readOnlyB) continue;
 
             const rawMassB = Number(carB.mass);
@@ -1385,7 +1392,7 @@ function captureStaticLocalImpact(car, contactX, contactZ, nx, nz, collider = nu
 }
 
 export function resolveVehicleWorldCollision(car, colliders, bounds = null, impactEvents = null) {
-    if (car.remoteDriver || car.isServerControlled || car.isPolice) return false;
+    if (car.remoteDriver || car.isServerControlled || car.isServiceControlled || car.isPolice) return false;
     let hitAny = false;
     const rawMass = Number(car.mass);
     const invMass = (Number.isFinite(rawMass) && rawMass > 10.0) ? (1 / rawMass) : (1 / CAR_SPECS.mass);
@@ -1606,7 +1613,7 @@ export function createVehiclePhysicsWorld(options = {}) {
             accumulator += Math.min(0.1, dt);
             const allEvents = [];
 
-            const isExternalVehicle = (v) => Boolean(v.remoteDriver || v.isServerControlled || v.isPolice);
+            const isExternalVehicle = (v) => Boolean(v.remoteDriver || v.isServerControlled || v.isServiceControlled || v.isPolice);
             let subSteps = 0;
             const maxSubSteps = 6;
             while (accumulator >= fixedDt && subSteps < maxSubSteps) {
