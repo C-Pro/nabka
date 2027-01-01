@@ -135,6 +135,10 @@ export function createGameState(overrides = {}) {
         activePoliceChase: null,
         vehicleBans: overrides.vehicleBans || new Map(),
         policeFineSequence: overrides.policeFineSequence || null,
+        towTruck: overrides.towTruck || null,
+        autoServiceState: overrides.autoServiceState || null,
+        serviceLockedCars: overrides.serviceLockedCars || new Set(),
+        autoServiceSequence: -1,
         ...overrides
     };
 }
@@ -779,5 +783,40 @@ export function resetPoliceState(state = GAME_STATE) {
     state.activePoliceEncounter = null;
     state.activePoliceChase = null;
     endPoliceFineSequenceState(state);
+}
+
+/**
+ * Pure domain reducer for authoritative autoservice_state snapshots.
+ */
+export function applyAutoServiceStateSnapshot(state, msg) {
+    if (!state || !msg || msg.type !== 'autoservice_state') {
+        return { applied: false };
+    }
+    const seq = Number(msg.sequence);
+    if (Number.isFinite(seq) && (state.autoServiceSequence ?? -1) >= 0 && seq < state.autoServiceSequence) {
+        return { applied: false };
+    }
+    if (Number.isFinite(seq)) {
+        state.autoServiceSequence = seq;
+    }
+    const locked = new Set(Array.isArray(msg.locked_cars) ? msg.locked_cars.map(String) : []);
+    state.serviceLockedCars = locked;
+    state.autoServiceState = {
+        sequence: Number.isFinite(seq) ? seq : 0,
+        tow_truck: msg.tow_truck || null,
+        active_cars: Array.isArray(msg.active_cars) ? msg.active_cars : [],
+        locked_cars: Array.from(locked),
+        queue_len: Number(msg.queue_len) || 0
+    };
+    return { applied: true, lockedCars: locked, towTruck: msg.tow_truck || null, activeCars: state.autoServiceState.active_cars };
+}
+
+export function resetAutoServiceState(state = GAME_STATE) {
+    if (!state) return;
+    if (state.serviceLockedCars instanceof Set) state.serviceLockedCars.clear();
+    else state.serviceLockedCars = new Set();
+    state.autoServiceState = null;
+    state.towTruck = null;
+    state.autoServiceSequence = -1;
 }
 

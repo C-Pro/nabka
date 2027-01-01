@@ -117,9 +117,16 @@
         #interaction-prompt {
             bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
         }
+        #autoservice-banner {
+            max-width: 94vw;
+            bottom: calc(12.25rem + env(safe-area-inset-bottom, 0px));
+        }
         @media (min-width: 640px) {
             #interaction-prompt {
                 bottom: calc(7rem + env(safe-area-inset-bottom, 0px));
+            }
+            #autoservice-banner {
+                bottom: calc(11rem + env(safe-area-inset-bottom, 0px));
             }
         }
         #npc-dialogue-modal {

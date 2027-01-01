@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vmihailenco/msgpack/v5"
+	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
 
 // Standard anim values for pedestrian dead-reckoning
@@ -48,6 +49,9 @@ const (
 	TypePoliceChase           = "police_chase"
 	TypePoliceFineStop        = "police_fine_stop"
 	TypeVehicleImpulse        = "vehicle_impulse"
+	TypeAutoServiceState      = "autoservice_state"
+	TypeServiceRepairRequest  = "service_repair_request"
+	TypeServiceRepairResult   = "service_repair_result"
 )
 
 // Foot cop simulation states
@@ -200,22 +204,23 @@ type OutboundPedestrianMoveMsg struct {
 
 // OutboundDrivingMoveMsg broadcasts verified vehicle movement.
 type OutboundDrivingMoveMsg struct {
-	Username     string  `msgpack:"username"`
-	Type         string  `msgpack:"type"`
-	Mode         string  `msgpack:"mode"`
-	CarID        string  `msgpack:"car_id"`
-	X            float64 `msgpack:"x"`
-	Y            float64 `msgpack:"y"`
-	Z            float64 `msgpack:"z"`
-	Speed        float64 `msgpack:"speed"`
-	Yaw          float64 `msgpack:"yaw"`
-	Drift        bool    `msgpack:"drift"`
-	Lights       bool    `msgpack:"lights"`
-	VX           float64 `msgpack:"vx"`
-	VZ           float64 `msgpack:"vz"`
-	YawRate      float64 `msgpack:"yaw_rate"`
-	Sequence     uint64  `msgpack:"sequence"`
-	SampleTimeMS float64 `msgpack:"sample_time_ms"`
+	Username     string      `msgpack:"username"`
+	Type         string      `msgpack:"type"`
+	Mode         string      `msgpack:"mode"`
+	CarID        string      `msgpack:"car_id"`
+	X            float64     `msgpack:"x"`
+	Y            float64     `msgpack:"y"`
+	Z            float64     `msgpack:"z"`
+	Speed        float64     `msgpack:"speed"`
+	Yaw          float64     `msgpack:"yaw"`
+	Drift        bool        `msgpack:"drift"`
+	Lights       bool        `msgpack:"lights"`
+	VX           float64     `msgpack:"vx"`
+	VZ           float64     `msgpack:"vz"`
+	YawRate      float64     `msgpack:"yaw_rate"`
+	Sequence     uint64      `msgpack:"sequence"`
+	SampleTimeMS float64     `msgpack:"sample_time_ms"`
+	Dents        [][]float64 `msgpack:"dents,omitempty"`
 }
 
 // OutboundChatMsg forwards verified chat to display in chat and speech bubbles.
@@ -383,22 +388,94 @@ type OutboundVehicleImpulseMsg struct {
 	Sequence    uint64  `msgpack:"sequence"`
 }
 
+// InboundServiceRepairRequestMsg represents a client request to repair or tow a vehicle.
+type InboundServiceRepairRequestMsg struct {
+	Type  string  `msgpack:"type"`
+	CarID *string `msgpack:"car_id"`
+	Tow   *bool   `msgpack:"tow"`
+}
+
+// ServiceRepairRequest holds a validated repair/tow request.
+type ServiceRepairRequest struct {
+	CarID string
+	Tow   bool
+}
+
+// TowTruckSnapshot describes the authoritative tow truck pose and state.
+type TowTruckSnapshot struct {
+	ID          string  `msgpack:"id"`
+	X           float64 `msgpack:"x"`
+	Y           float64 `msgpack:"y"`
+	Z           float64 `msgpack:"z"`
+	Yaw         float64 `msgpack:"yaw"`
+	Speed       float64 `msgpack:"speed"`
+	State       string  `msgpack:"state"`
+	TargetCarID string  `msgpack:"target_car_id,omitempty"`
+	Beacon      bool    `msgpack:"beacon"`
+}
+
+// AutoServiceActiveCar describes a car currently locked/moved by AutoService.
+type AutoServiceActiveCar struct {
+	CarID string  `msgpack:"car_id"`
+	Phase string  `msgpack:"phase"`
+	X     float64 `msgpack:"x"`
+	Y     float64 `msgpack:"y"`
+	Z     float64 `msgpack:"z"`
+	Yaw   float64 `msgpack:"yaw"`
+	Speed float64 `msgpack:"speed"`
+}
+
+// AutoServiceSnapshot captures immutable AutoService state for HubSnapshot.
+type AutoServiceSnapshot struct {
+	TowTruck   TowTruckSnapshot
+	ActiveCars []AutoServiceActiveCar
+	LockedCars []string
+	QueueLen   int
+}
+
+// OutboundAutoServiceStateMsg broadcasts authoritative tow truck & service bay state.
+type OutboundAutoServiceStateMsg struct {
+	Type       string                 `msgpack:"type"`
+	Sequence   uint64                 `msgpack:"sequence"`
+	TowTruck   TowTruckSnapshot       `msgpack:"tow_truck"`
+	ActiveCars []AutoServiceActiveCar `msgpack:"active_cars"`
+	LockedCars []string               `msgpack:"locked_cars"`
+	QueueLen   int                    `msgpack:"queue_len"`
+}
+
+// OutboundServiceRepairResultMsg reports acceptance/rejection of a repair/tow request.
+type OutboundServiceRepairResultMsg struct {
+	Type       string   `msgpack:"type"`
+	CarID      string   `msgpack:"car_id"`
+	Accepted   bool     `msgpack:"accepted"`
+	Tow        bool     `msgpack:"tow"`
+	RepairCost int64    `msgpack:"repair_cost"`
+	TowFee     int64    `msgpack:"tow_fee"`
+	TotalCost  int64    `msgpack:"total_cost"`
+	Money      int64    `msgpack:"money"`
+	Message    string   `msgpack:"message"`
+	ExitX      *float64 `msgpack:"exit_x,omitempty"`
+	ExitZ      *float64 `msgpack:"exit_z,omitempty"`
+	ExitYaw    *float64 `msgpack:"exit_yaw,omitempty"`
+}
+
 // CarState tracks the last seen world position and state of a vehicle.
 type CarState struct {
-	CarID        string  `msgpack:"car_id"`
-	X            float64 `msgpack:"x"`
-	Y            float64 `msgpack:"y"`
-	Z            float64 `msgpack:"z"`
-	Speed        float64 `msgpack:"speed"`
-	Yaw          float64 `msgpack:"yaw"`
-	Drift        bool    `msgpack:"drift"`
-	Lights       bool    `msgpack:"lights"`
-	Driver       string  `msgpack:"driver,omitempty"` // Active driver username, or empty if parked
-	VX           float64 `msgpack:"vx"`
-	VZ           float64 `msgpack:"vz"`
-	YawRate      float64 `msgpack:"yaw_rate"`
-	Sequence     uint64  `msgpack:"sequence"`
-	SampleTimeMS float64 `msgpack:"sample_time_ms"`
+	CarID        string      `msgpack:"car_id"`
+	X            float64     `msgpack:"x"`
+	Y            float64     `msgpack:"y"`
+	Z            float64     `msgpack:"z"`
+	Speed        float64     `msgpack:"speed"`
+	Yaw          float64     `msgpack:"yaw"`
+	Drift        bool        `msgpack:"drift"`
+	Lights       bool        `msgpack:"lights"`
+	Driver       string      `msgpack:"driver,omitempty"` // Active driver username, or empty if parked
+	VX           float64     `msgpack:"vx"`
+	VZ           float64     `msgpack:"vz"`
+	YawRate      float64     `msgpack:"yaw_rate"`
+	Sequence     uint64      `msgpack:"sequence"`
+	SampleTimeMS float64     `msgpack:"sample_time_ms"`
+	Dents        [][]float64 `msgpack:"dents,omitempty"`
 }
 
 // UserState tracks the last seen movement state of an active player.
@@ -606,8 +683,17 @@ func ParseDrivingMove(data []byte, verifiedUsername string) (*OutboundDrivingMov
 			*field.target = *field.value
 		}
 	}
+	parsedDents, err := decodeInboundDents(data)
+	if err != nil {
+		return nil, err
+	}
+	dents, err := validateVehicleDents(parsedDents)
+	if err != nil {
+		return nil, err
+	}
 	return &OutboundDrivingMoveMsg{
 		VX: vx, VZ: vz, YawRate: yawRate,
+		Dents:    dents,
 		Username: verifiedUsername,
 		Type:     TypeMove,
 		Mode:     ModeDriving,
@@ -620,6 +706,173 @@ func ParseDrivingMove(data []byte, verifiedUsername string) (*OutboundDrivingMov
 		Drift:    *in.Drift,
 		Lights:   *in.Lights,
 	}, nil
+}
+
+// Vehicle dent records are car-local destruction descriptors synced with driving
+// state: [x, z, r, depth, bend, poleR, nx, nz] (see static/js/vehicle-damage.js).
+const (
+	MaxVehicleDents   = 8
+	vehicleDentFields = 8
+)
+
+func decodeInboundDents(data []byte) ([][]float64, error) {
+	dec := msgpack.NewDecoder(bytes.NewReader(data))
+	mapLen, err := dec.DecodeMapLen()
+	if err != nil {
+		return nil, err
+	}
+	if mapLen < 0 {
+		return nil, errors.New("driving move must be a map")
+	}
+	var parsed [][]float64
+	for i := 0; i < mapLen; i++ {
+		key, err := dec.DecodeString()
+		if err != nil {
+			return nil, err
+		}
+		if key != "dents" {
+			if err := dec.Skip(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		var vd vehicleDents
+		if err := vd.DecodeMsgpack(dec); err != nil {
+			return nil, err
+		}
+		parsed = vd
+	}
+	return parsed, nil
+}
+
+// vehicleDents decodes inbound dent records strictly: it bounds outer and inner
+// array lengths before allocating and accepts only numeric MessagePack wire types
+// (rejecting nil, booleans, strings, maps, etc.).
+type vehicleDents [][]float64
+
+func (d *vehicleDents) DecodeMsgpack(dec *msgpack.Decoder) error {
+	outerLen, err := dec.DecodeArrayLen()
+	if err != nil {
+		return errors.New("vehicle dents must be an array")
+	}
+	if outerLen < 0 {
+		return errors.New("vehicle dents must be an array")
+	}
+	if outerLen == 0 {
+		*d = nil
+		return nil
+	}
+	if outerLen > MaxVehicleDents {
+		return fmt.Errorf("vehicle dents exceed maximum of %d records", MaxVehicleDents)
+	}
+	out := make([][]float64, 0, outerLen)
+	for i := 0; i < outerLen; i++ {
+		innerLen, err := dec.DecodeArrayLen()
+		if err != nil {
+			return fmt.Errorf("vehicle dent %d must be an array", i)
+		}
+		if innerLen != vehicleDentFields {
+			return fmt.Errorf("each vehicle dent must have %d numbers, got %d", vehicleDentFields, innerLen)
+		}
+		row := make([]float64, vehicleDentFields)
+		for j := 0; j < vehicleDentFields; j++ {
+			v, err := decodeStrictFloat64(dec)
+			if err != nil {
+				return fmt.Errorf("vehicle dent %d field %d: %w", i, j, err)
+			}
+			row[j] = v
+		}
+		out = append(out, row)
+	}
+	*d = out
+	return nil
+}
+
+func decodeStrictFloat64(dec *msgpack.Decoder) (float64, error) {
+	code, err := dec.PeekCode()
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case code <= msgpcode.PosFixedNumHigh || code >= msgpcode.NegFixedNumLow:
+		v, err := dec.DecodeInt64()
+		return float64(v), err
+	case code == msgpcode.Uint8 || code == msgpcode.Uint16 || code == msgpcode.Uint32 || code == msgpcode.Uint64:
+		v, err := dec.DecodeUint64()
+		return float64(v), err
+	case code == msgpcode.Int8 || code == msgpcode.Int16 || code == msgpcode.Int32 || code == msgpcode.Int64:
+		v, err := dec.DecodeInt64()
+		return float64(v), err
+	case code == msgpcode.Float:
+		v, err := dec.DecodeFloat32()
+		return float64(v), err
+	case code == msgpcode.Double:
+		return dec.DecodeFloat64()
+	default:
+		return 0, errors.New("expected numeric value")
+	}
+}
+
+// cloneVehicleDents returns a deep copy of dent records, or nil when empty.
+func cloneVehicleDents(raw [][]float64) [][]float64 {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([][]float64, len(raw))
+	for i, dent := range raw {
+		if dent == nil {
+			continue
+		}
+		copied := make([]float64, len(dent))
+		copy(copied, dent)
+		out[i] = copied
+	}
+	return out
+}
+
+// validateVehicleDents checks shape, finiteness and bounds of inbound dent records
+// and returns a defensive copy ready for broadcast and storage.
+func validateVehicleDents(raw [][]float64) ([][]float64, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > MaxVehicleDents {
+		return nil, fmt.Errorf("vehicle dents exceed maximum of %d records", MaxVehicleDents)
+	}
+	out := make([][]float64, 0, len(raw))
+	for _, dent := range raw {
+		if len(dent) != vehicleDentFields {
+			return nil, fmt.Errorf("each vehicle dent must have %d numbers, got %d", vehicleDentFields, len(dent))
+		}
+		for _, v := range dent {
+			if !IsFinite(v) {
+				return nil, errors.New("vehicle dent values must be finite")
+			}
+		}
+		x, z, r, depth, bend, poleR, nx, nz := dent[0], dent[1], dent[2], dent[3], dent[4], dent[5], dent[6], dent[7]
+		if x < -5 || x > 5 || z < -5 || z > 5 {
+			return nil, errors.New("vehicle dent position out of bounds")
+		}
+		if r < 0.15 || r > 4.5 {
+			return nil, errors.New("vehicle dent radius out of bounds")
+		}
+		if depth < 0 || depth > 1.2 {
+			return nil, errors.New("vehicle dent depth out of bounds")
+		}
+		if bend < -2 || bend > 2 {
+			return nil, errors.New("vehicle dent bend out of bounds")
+		}
+		if poleR < 0 || poleR > 1 {
+			return nil, errors.New("vehicle dent pole radius out of bounds")
+		}
+		if nx < -1 || nx > 1 || nz < -1 || nz > 1 {
+			return nil, errors.New("vehicle dent normal out of bounds")
+		}
+		copied := make([]float64, vehicleDentFields)
+		copy(copied, dent)
+		out = append(out, copied)
+	}
+	return out, nil
 }
 
 // ParseChat decodes and validates chat messages.
@@ -776,6 +1029,130 @@ func ParsePoliceDialogueChoice(data []byte) (*PoliceDialogueChoiceRequest, error
 		EncounterID: encID,
 		OptionIndex: *in.OptionIndex,
 	}, nil
+}
+
+// ParseServiceRepairRequest decodes and strictly validates a client service_repair_request message.
+// Rejects binary-encoded strings, non-string keys, duplicate keys, null/malformed field types,
+// control characters, reserved vehicle IDs, and trailing bytes.
+func ParseServiceRepairRequest(data []byte) (*ServiceRepairRequest, error) {
+	if err := ValidateMsgPackMap(data); err != nil {
+		return nil, err
+	}
+	reader := bytes.NewReader(data)
+	dec := msgpack.NewDecoder(reader)
+
+	mapLen, err := dec.DecodeMapLen()
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode service repair request map: %w", err)
+	}
+	if mapLen < 0 {
+		return nil, errors.New("service repair request must be a msgpack map")
+	}
+
+	seen := make(map[string]bool, mapLen)
+	var (
+		msgType  string
+		hasType  bool
+		carIDRaw string
+		hasCarID bool
+		towVal   bool
+		hasTow   bool
+	)
+
+	for i := 0; i < mapLen; i++ {
+		keyCode, err := dec.PeekCode()
+		if err != nil {
+			return nil, fmt.Errorf("failed to peek service repair request key: %w", err)
+		}
+		if !msgpcode.IsString(keyCode) {
+			return nil, errors.New("service repair request keys must be msgpack strings")
+		}
+		key, err := dec.DecodeString()
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode service repair request key: %w", err)
+		}
+		if !utf8.ValidString(key) {
+			return nil, errors.New("service repair request key must be valid UTF-8")
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate key %q in service repair request", key)
+		}
+		seen[key] = true
+
+		valCode, err := dec.PeekCode()
+		if err != nil {
+			return nil, fmt.Errorf("failed to peek value for key %q: %w", key, err)
+		}
+
+		switch key {
+		case "type":
+			if !msgpcode.IsString(valCode) {
+				return nil, errors.New("type must be a msgpack string")
+			}
+			s, err := dec.DecodeString()
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode type: %w", err)
+			}
+			if !utf8.ValidString(s) {
+				return nil, errors.New("type must be valid UTF-8")
+			}
+			msgType = s
+			hasType = true
+		case "car_id":
+			if !msgpcode.IsString(valCode) {
+				return nil, errors.New("car_id must be a msgpack string")
+			}
+			s, err := dec.DecodeString()
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode car_id: %w", err)
+			}
+			if !utf8.ValidString(s) {
+				return nil, errors.New("car_id must be valid UTF-8")
+			}
+			carIDRaw = s
+			hasCarID = true
+		case "tow":
+			if valCode != msgpcode.True && valCode != msgpcode.False {
+				return nil, errors.New("tow must be a boolean")
+			}
+			b, err := dec.DecodeBool()
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode tow: %w", err)
+			}
+			towVal = b
+			hasTow = true
+		default:
+			if err := dec.Skip(); err != nil {
+				return nil, fmt.Errorf("failed to skip unknown key %q: %w", key, err)
+			}
+		}
+	}
+
+	if reader.Len() > 0 {
+		return nil, errors.New("unexpected trailing bytes after service repair request")
+	}
+	if !hasType || msgType != TypeServiceRepairRequest {
+		return nil, fmt.Errorf("expected type %q, got %q", TypeServiceRepairRequest, msgType)
+	}
+	if !hasCarID {
+		return nil, errors.New("missing car_id")
+	}
+	carID := strings.TrimSpace(carIDRaw)
+	if carID == "" || !utf8.ValidString(carID) || utf8.RuneCountInString(carID) > 64 {
+		return nil, errors.New("car_id must be valid non-empty UTF-8 up to 64 characters")
+	}
+	for _, r := range carID {
+		if r < 32 || r == 127 {
+			return nil, errors.New("car_id contains invalid control characters")
+		}
+	}
+	if strings.HasPrefix(carID, "police_car") || strings.HasPrefix(carID, "tow_truck") {
+		return nil, errors.New("service repair is only available for player vehicles")
+	}
+	if !hasTow {
+		return nil, errors.New("missing tow flag")
+	}
+	return &ServiceRepairRequest{CarID: carID, Tow: towVal}, nil
 }
 
 // MarshalMsgPack wraps msgpack.Marshal

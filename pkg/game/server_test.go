@@ -83,7 +83,7 @@ func readNextMsg(t *testing.T, conn *websocket.Conn, timeout time.Duration) (map
 	return m, nil
 }
 
-// readNextMsgSkipPolice skips periodic/baseline police_state broadcasts for non-police protocol tests.
+// readNextMsgSkipPolice skips periodic/baseline police_state and autoservice_state broadcasts for non-police protocol tests.
 func readNextMsgSkipPolice(t *testing.T, conn *websocket.Conn, timeout time.Duration) (map[string]any, error) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -96,7 +96,7 @@ func readNextMsgSkipPolice(t *testing.T, conn *websocket.Conn, timeout time.Dura
 		if err != nil {
 			return nil, err
 		}
-		if msg["type"] == TypePoliceState {
+		if msg["type"] == TypePoliceState || msg["type"] == TypeAutoServiceState {
 			continue
 		}
 		return msg, nil
@@ -825,14 +825,14 @@ func TestSlowConsumerEviction(t *testing.T) {
 	defer hub.Stop()
 	hub.SetSimAutoTick(false)
 
-	// Client with tight buffer (join + police_state baseline = 2 slots)
+	// Client with tight buffer (join + police_state + autoservice_state baseline = 3 slots)
 	c1 := &Client{
 		Username: "fast",
 		send:     make(chan []byte, 16),
 	}
 	c2 := &Client{
 		Username: "slow",
-		send:     make(chan []byte, 2),
+		send:     make(chan []byte, 3),
 	}
 
 	if !hub.Register(c1) {
@@ -846,7 +846,7 @@ func TestSlowConsumerEviction(t *testing.T) {
 		for {
 			b := <-ch
 			var m map[string]any
-			if err := msgpack.Unmarshal(b, &m); err == nil && m["type"] == TypePoliceState {
+			if err := msgpack.Unmarshal(b, &m); err == nil && (m["type"] == TypePoliceState || m["type"] == TypeAutoServiceState) {
 				continue
 			}
 			return b
@@ -1287,6 +1287,8 @@ func TestEmbeddedModularStaticAssetsHTTP(t *testing.T) {
 		{"/js/msgpack.js", "MsgPackCodec"},
 		{"/js/physics.js", "PhysicsEngine"},
 		{"/js/vehicle-motion.js", "VehicleSnapshotBuffer"},
+		{"/js/vehicle-damage.js", "registerCrashDamage"},
+		{"/js/vehicle-damage-mesh.js", "prepareVehicleMesh"},
 		{"/data/world_map.json", "landmarks"},
 		{"/data/npc_dialogues.json", "Дэн с Зелёнки"},
 		{"/favicon.svg", `<svg xmlns="http://www.w3.org/2000/svg"`},
@@ -1309,6 +1311,12 @@ func TestEmbeddedModularStaticAssetsHTTP(t *testing.T) {
 		}
 		if !strings.Contains(string(body), tc.wantContain) {
 			t.Fatalf("GET %s body did not contain %q", tc.path, tc.wantContain)
+		}
+		if strings.HasSuffix(tc.path, ".js") {
+			ct := resp.Header.Get("Content-Type")
+			if !strings.Contains(strings.ToLower(ct), "javascript") {
+				t.Fatalf("GET %s expected JavaScript Content-Type, got %q", tc.path, ct)
+			}
 		}
 
 		// Verify anti-caching headers
@@ -1985,6 +1993,10 @@ func TestJoinAndReconnect_MoneyAndPoliceBaseline(t *testing.T) {
 	if err != nil || ps2["type"] != TypePoliceState {
 		t.Fatalf("expected police_state after alice2 join, got %+v (err=%v)", ps2, err)
 	}
+	as2, err := readNextMsg(t, alice2, 2*time.Second)
+	if err != nil || as2["type"] != TypeAutoServiceState {
+		t.Fatalf("expected autoservice_state immediately after police_state on alice2 join, got %+v (err=%v)", as2, err)
+	}
 	enc2, err := readNextMsg(t, alice2, 2*time.Second)
 	if err != nil || enc2["type"] != TypePoliceEncounterStart || fmt.Sprint(enc2["encounter_id"]) != encID {
 		t.Fatalf("expected unresolved police_encounter_start %q re-sent on 4408 reconnect, got %+v (err=%v)", encID, enc2, err)
@@ -2458,6 +2470,10 @@ func TestMultiplayer_FineStopReconnect66666UnblockedAndBumpSplit(t *testing.T) {
 	defer alice2.Close()
 	_, _ = readNextMsg(t, alice2, 2*time.Second)                    // join
 	_, _ = readMsgOfType(t, alice2, TypePoliceState, 2*time.Second) // police_state
+	reAS, err := readNextMsg(t, alice2, 2*time.Second)
+	if err != nil || reAS["type"] != TypeAutoServiceState {
+		t.Fatalf("expected autoservice_state immediately after police_state on 4408 reconnect, got %+v (err=%v)", reAS, err)
+	}
 	reFS, err := readNextMsg(t, alice2, 2*time.Second)
 	if err != nil || reFS["type"] != TypePoliceFineStop {
 		t.Fatalf("expected preserved police_fine_stop on 4408 reconnect, got %+v (err=%v)", reFS, err)
@@ -2488,5 +2504,246 @@ func TestMultiplayer_FineStopReconnect66666UnblockedAndBumpSplit(t *testing.T) {
 	bobDrive, err := readMsgOfType(t, bob, TypeMove, 2*time.Second)
 	if err != nil || bobDrive["car_id"] != "car_0" {
 		t.Fatalf("expected immediate re-drive on car_0 after 66666 choice, got %+v (err=%v)", bobDrive, err)
+	}
+}
+
+func TestHubRelaysVehicleDents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hub := NewHub(ctx)
+	defer hub.Stop()
+	hub.SetSimAutoTick(false)
+
+	readMove := func(ch <-chan []byte) *OutboundDrivingMoveMsg {
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case b := <-ch:
+				var probe map[string]any
+				if err := msgpack.Unmarshal(b, &probe); err != nil || probe["type"] != TypeMove {
+					continue
+				}
+				var msg OutboundDrivingMoveMsg
+				if err := msgpack.Unmarshal(b, &msg); err != nil {
+					t.Fatalf("failed to decode driving move: %v", err)
+				}
+				return &msg
+			case <-deadline:
+				t.Fatal("timed out waiting for driving move")
+				return nil
+			}
+		}
+	}
+
+	vasya := &Client{Username: "vasya", send: make(chan []byte, 32)}
+	petya := &Client{Username: "petya", send: make(chan []byte, 32)}
+	if !hub.Register(vasya) || !hub.Register(petya) {
+		t.Fatal("failed to register clients")
+	}
+
+	dents := [][]float64{{1.43, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0}}
+	move := &OutboundDrivingMoveMsg{
+		Username: "vasya",
+		Type:     TypeMove,
+		Mode:     ModeDriving,
+		CarID:    "car_0",
+		X:        1.5,
+		Y:        0.02,
+		Z:        3,
+		Speed:    14,
+		Yaw:      0.2,
+		Lights:   true,
+		Dents:    dents,
+	}
+	data, err := msgpack.Marshal(move)
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	hub.BroadcastDrivingMove(vasya, move, data)
+	// Mutating caller inputs after BroadcastDrivingMove must not affect hub state or broadcasts.
+	move.Dents[0][0] = 77.7
+	data[0] ^= 0xff
+
+	got := readMove(petya.send)
+	if len(got.Dents) != 1 || len(got.Dents[0]) != 8 || got.Dents[0][0] != 1.43 || got.Dents[0][4] != 0.9 {
+		t.Fatalf("expected relayed dents isolated from caller mutation, got %+v", got.Dents)
+	}
+
+	snap := hub.Snapshot()
+	car, ok := snap.Cars["car_0"]
+	if !ok || len(car.Dents) != 1 || car.Dents[0][0] != 1.43 {
+		t.Fatalf("expected dents stored on tracked car, got %+v", car)
+	}
+	// Mutating the returned snapshot must not affect live hub state.
+	snap.Cars["car_0"].Dents[0][0] = -88.8
+	snap2 := hub.Snapshot()
+	if snap2.Cars["car_0"].Dents[0][0] != 1.43 {
+		t.Fatalf("expected snapshot dents to be deep-copied, got %+v", snap2.Cars["car_0"].Dents)
+	}
+
+	// Late joiner baseline must carry the stored damage so it renders the same wreck.
+	late := &Client{Username: "late", send: make(chan []byte, 32)}
+	if !hub.Register(late) {
+		t.Fatal("failed to register late joiner")
+	}
+	baseline := readMove(late.send)
+	if baseline.CarID != "car_0" || len(baseline.Dents) != 1 || baseline.Dents[0][0] != 1.43 {
+		t.Fatalf("expected baseline car dents for late joiner, got %+v", baseline)
+	}
+}
+
+func TestVehicleDentsMultiplayerLifecycleWS(t *testing.T) {
+	_, wsURL := startTestServer(t, 5*time.Second)
+
+	alice := connectWS(t, wsURL+"?username=d_alice")
+	defer alice.Close()
+	bob := connectWS(t, wsURL+"?username=d_bob")
+	defer bob.Close()
+
+	readCarMove := func(conn *websocket.Conn, carID string, wantDriver string) map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			m, err := readNextMsg(t, conn, time.Until(deadline))
+			if err != nil {
+				t.Fatalf("timeout waiting for car %s driver=%q: %v", carID, wantDriver, err)
+			}
+			if m["type"] == TypeMove && m["mode"] == ModeDriving && m["car_id"] == carID {
+				drv, _ := m["username"].(string)
+				if drv == wantDriver {
+					return m
+				}
+			}
+		}
+		t.Fatalf("timed out waiting for car %s driver=%q", carID, wantDriver)
+		return nil
+	}
+
+	sendDriving := func(conn *websocket.Conn, carID string, x, z float64, dents any) {
+		t.Helper()
+		m := map[string]any{
+			"type":   "move",
+			"mode":   "driving",
+			"car_id": carID,
+			"x":      x,
+			"y":      0.02,
+			"z":      z,
+			"speed":  12.0,
+			"yaw":    0.0,
+			"drift":  false,
+			"lights": true,
+		}
+		if dents != nil {
+			m["dents"] = dents
+		}
+		if err := sendMsgPack(t, conn, m); err != nil {
+			t.Fatalf("sendDriving failed: %v", err)
+		}
+	}
+
+	// 1. Alice damages car_0; Bob receives the dent record.
+	sendDriving(alice, "car_0", 2.0, 5.0, [][]float64{{1.4, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0}})
+	got := readCarMove(bob, "car_0", "d_alice")
+	if got["dents"] == nil {
+		t.Fatalf("expected dents relayed to bob, got %+v", got)
+	}
+
+	// 2. Conflicting driver (Bob) is rejected with authoritative state carrying dents.
+	sendDriving(bob, "car_0", 99.0, 99.0, nil)
+	rej := readCarMove(bob, "car_0", "d_alice")
+	if rej["dents"] == nil {
+		t.Fatalf("expected ownership rejection to carry authoritative dents, got %+v", rej)
+	}
+
+	// 3. Alice disconnects -> parked broadcast preserves dents; reconnect baseline preserves dents.
+	_ = alice.Close()
+	parked := readCarMove(bob, "car_0", "")
+	if parked["dents"] == nil {
+		t.Fatalf("expected parked car broadcast to preserve dents, got %+v", parked)
+	}
+	late := connectWS(t, wsURL+"?username=d_late")
+	defer late.Close()
+	lateBase := readCarMove(late, "car_0", "")
+	if lateBase["dents"] == nil {
+		t.Fatalf("expected reconnect/late baseline to carry parked dents, got %+v", lateBase)
+	}
+
+	// 4. Older client (Bob) takes over parked wreck omitting dents -> server preserves authoritative dents (H2).
+	sendDriving(bob, "car_0", 3.0, 6.0, nil)
+	preserved := readCarMove(late, "car_0", "d_bob")
+	if preserved["dents"] == nil {
+		t.Fatalf("expected omitted dents on takeover to preserve authoritative server dents, got %+v", preserved)
+	}
+	reconciled := readCarMove(bob, "car_0", "d_bob")
+	if reconciled["dents"] == nil {
+		t.Fatalf("expected driver omitting dents to receive reconciled authoritative dents, got %+v", reconciled)
+	}
+}
+
+func TestHubSlowConsumerEvictionPreservesCarDents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hub := NewHub(ctx)
+	defer hub.Stop()
+	hub.SetSimAutoTick(false)
+
+	slow := &Client{Username: "slow_d", send: make(chan []byte, 4)}
+	observer := &Client{Username: "obs_d", send: make(chan []byte, 64)}
+	if !hub.Register(observer) || !hub.Register(slow) {
+		t.Fatal("failed to register clients")
+	}
+
+	dents := [][]float64{{1.1, 0.0, 1.5, 0.5, 0.6, 0.25, 0, 0}}
+	move := &OutboundDrivingMoveMsg{
+		Username: "slow_d",
+		Type:     TypeMove,
+		Mode:     ModeDriving,
+		CarID:    "car_0",
+		X:        1.0, Y: 0.02, Z: 2.0, Speed: 10.0, Yaw: 0.0, Lights: true,
+		Dents: dents,
+	}
+	data, _ := msgpack.Marshal(move)
+	hub.BroadcastDrivingMove(slow, move, data)
+
+	// Wait until hub stores car_0 driven by slow_d.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		snap := hub.Snapshot()
+		if c, ok := snap.Cars["car_0"]; ok && c.Driver == "slow_d" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for slow_d car state")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Fill slow's send buffer and broadcast to trigger eviction.
+fillLoop:
+	for {
+		select {
+		case slow.send <- []byte("fill"):
+		default:
+			break fillLoop
+		}
+	}
+	hub.Broadcast(observer, true, []byte("trigger-eviction"))
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		snap := hub.Snapshot()
+		c, ok := snap.Cars["car_0"]
+		if ok && c.Driver == "" {
+			if len(c.Dents) != 1 || c.Dents[0][3] != 0.5 {
+				t.Fatalf("expected evicted driver's car to keep dents, got %+v", c.Dents)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for slow consumer eviction, car=%+v", c)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

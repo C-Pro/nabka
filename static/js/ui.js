@@ -16,6 +16,7 @@ import { triggerCameraShake } from './camera-effects.js';
 import { MultiplayerClient } from './network.js';
 import { clearMovementInput } from './input.js';
 import { Player } from './entities.js';
+import { AUTOSERVICE_BAY, getVehicleRepairQuote } from './vehicle-damage.js';
 import { World } from './world.js';
 
 export function substitutePlayerMentions(text, username = (typeof GAME_STATE !== 'undefined' ? GAME_STATE.username : 'Игрок')) {
@@ -1224,6 +1225,32 @@ export function drawGTARadar({ playerPos, interactables, npcs, dunya, remotePlay
         });
     }
 
+    // «Автосервис Темп» static radar marker
+    {
+        const sx = (252 - px) * scale;
+        const sz = (-142 - pz) * scale;
+        ctx.fillStyle = '#ea580c';
+        ctx.fillRect(sx - 5, sz - 5, 10, 10);
+        if (typeof ctx.strokeRect === 'function') {
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(sx - 5, sz - 5, 10, 10);
+        }
+    }
+    // Tow truck radar blip
+    if (GAME_STATE.towTruck && Number.isFinite(GAME_STATE.towTruck.x) && Number.isFinite(GAME_STATE.towTruck.z)) {
+        const tx = (GAME_STATE.towTruck.x - px) * scale;
+        const tz = (GAME_STATE.towTruck.z - pz) * scale;
+        const activeTow = GAME_STATE.towTruck.beacon;
+        ctx.fillStyle = activeTow ? (flashRed ? '#facc15' : '#f97316') : '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(tx, tz, activeTow ? 5.5 : 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#18181b';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+    }
+
     ctx.restore();
 }
 
@@ -1385,4 +1412,89 @@ export function checkProximityInteractions({ playerPos, npcs, interactables, dun
             if (_cachedZoneEl) _cachedZoneEl.textContent = zone;
         }
     }
+}
+
+let activeAutoServiceOffer = null;
+
+export function getActiveAutoServiceOffer() {
+    return activeAutoServiceOffer;
+}
+
+export function triggerAutoServiceAction(wantTow = null) {
+    const offer = activeAutoServiceOffer;
+    if (!offer || !offer.car) return false;
+    if (wantTow !== null && Boolean(wantTow) !== Boolean(offer.tow)) return false;
+    MultiplayerClient.sendServiceRepairRequest(offer.car.id, offer.tow);
+    return true;
+}
+
+export function updateAutoServiceBanner({ playerPos, vehicles } = {}) {
+    activeAutoServiceOffer = null;
+    if (!Array.isArray(vehicles) || !playerPos) return;
+
+    const lockedSet = GAME_STATE.serviceLockedCars instanceof Set ? GAME_STATE.serviceLockedCars : null;
+    let targetCar = null;
+    let isAtBay = false;
+
+    if (GAME_STATE.inVehicle) {
+        targetCar = GAME_STATE.inVehicle;
+        isAtBay = Math.hypot((targetCar.x || 0) - AUTOSERVICE_BAY.x, (targetCar.z || 0) - AUTOSERVICE_BAY.z) <= AUTOSERVICE_BAY.radius;
+    } else {
+        let bestDist = Infinity;
+        for (const car of vehicles) {
+            if (!car || car.remoteDriver || car.isServiceControlled) continue;
+            if (lockedSet && lockedSet.has(car.id)) continue;
+            const quote = getVehicleRepairQuote(car);
+            if (!quote.damaged) continue;
+            const dPlayer = Math.hypot((playerPos.x || 0) - (car.x || 0), (playerPos.z || 0) - (car.z || 0));
+            const carAtBay = Math.hypot((car.x || 0) - AUTOSERVICE_BAY.x, (car.z || 0) - AUTOSERVICE_BAY.z) <= AUTOSERVICE_BAY.radius;
+            const maxDist = 12;
+            if (dPlayer <= maxDist && (carAtBay || quote.immobilized) && dPlayer < bestDist) {
+                bestDist = dPlayer;
+                targetCar = car;
+                isAtBay = carAtBay;
+            }
+        }
+    }
+
+    if (targetCar && !targetCar.isServiceControlled && !(lockedSet && lockedSet.has(targetCar.id))) {
+        const quote = getVehicleRepairQuote(targetCar);
+        if (quote.damaged) {
+            if (isAtBay) {
+                activeAutoServiceOffer = {
+                    car: targetCar,
+                    tow: false,
+                    quote,
+                    title: '🔧 Автосервис «Темп»',
+                    subtitle: `Ремонт автомобиля: ${formatRubles(quote.repairCost)}`,
+                    buttonLabel: 'Починить (R)'
+                };
+            } else if (quote.immobilized) {
+                activeAutoServiceOffer = {
+                    car: targetCar,
+                    tow: true,
+                    quote,
+                    title: '🚛 Машина не на ходу! Эвакуатор «Автосервис Темп»',
+                    subtitle: `Ремонт ${formatRubles(quote.repairCost)} + эвакуатор ${formatRubles(quote.towFee)} = ${formatRubles(quote.totalWithTow)}`,
+                    buttonLabel: 'Вызвать эвакуатор (T)'
+                };
+            }
+        }
+    }
+
+    if (typeof document === 'undefined') return;
+    const banner = document.getElementById('autoservice-banner');
+    const titleEl = document.getElementById('autoservice-title');
+    const subEl = document.getElementById('autoservice-subtitle');
+    const btnEl = document.getElementById('btn-autoservice-action');
+    if (!banner || !titleEl || !subEl || !btnEl) return;
+
+    if (!activeAutoServiceOffer) {
+        banner.classList.add('hidden');
+        return;
+    }
+    titleEl.textContent = activeAutoServiceOffer.title;
+    subEl.textContent = activeAutoServiceOffer.subtitle;
+    btnEl.textContent = activeAutoServiceOffer.buttonLabel;
+    banner.classList.remove('hidden');
 }

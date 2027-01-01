@@ -280,6 +280,22 @@ func (c *Client) ReadPump() {
 			_ = c.conn.SetReadDeadline(time.Now().Add(c.inactivityTimeout))
 			c.hub.SubmitPoliceDialogueChoice(c, req)
 
+		case TypeServiceRepairRequest:
+			req, err := ParseServiceRepairRequest(payload)
+			if err != nil {
+				errMsg, _ := MarshalMsgPack(OutboundErrorMsg{
+					Type:    TypeError,
+					Message: err.Error(),
+					Op:      TypeServiceRepairRequest,
+				})
+				c.sendDirect(errMsg)
+				continue
+			}
+
+			// Valid application message: refresh inactivity deadline
+			_ = c.conn.SetReadDeadline(time.Now().Add(c.inactivityTimeout))
+			c.hub.RequestVehicleService(c, req)
+
 		case TypeRegister:
 			errMsg, _ := MarshalMsgPack(OutboundErrorMsg{
 				Type:    TypeError,
@@ -295,7 +311,8 @@ func (c *Client) ReadPump() {
 			c.sendDirect(errMsg)
 
 		case TypeBalanceUpdate, TypePoliceState, TypePoliceEncounterStart,
-			TypePoliceEncounterResult, TypePoliceChase, TypePoliceFineStop, TypeVehicleImpulse:
+			TypePoliceEncounterResult, TypePoliceChase, TypePoliceFineStop, TypeVehicleImpulse,
+			TypeAutoServiceState, TypeServiceRepairResult:
 			errMsg, _ := MarshalMsgPack(OutboundErrorMsg{
 				Type:    TypeError,
 				Message: env.Type + " message type is server reserved",

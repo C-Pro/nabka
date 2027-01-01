@@ -110,13 +110,14 @@ type worldCollider struct {
 }
 
 type worldMapConfig struct {
-	tree          worldCollider
-	vehicleIDs    []string
-	vehicleMasses map[string]float64
-	fortress      fortressCoords
-	playerBounds  worldBoundsRect
-	vehicleBounds worldBoundsRect
-	colliders     []worldCollider
+	tree           worldCollider
+	vehicleIDs     []string
+	vehicleMasses  map[string]float64
+	vehicleGroundY map[string]float64
+	fortress       fortressCoords
+	playerBounds   worldBoundsRect
+	vehicleBounds  worldBoundsRect
+	colliders      []worldCollider
 }
 
 type localBounds struct {
@@ -127,6 +128,7 @@ type localBounds struct {
 
 var defaultModelBounds = map[string]localBounds{
 	"models/arbat_paving.glb":         {-14, 14, -0.06, 0.06, -7, 7},
+	"models/autoservice_temp.glb":     {-10.5, 8.38, 0, 8.75, -11.38, 11.38},
 	"models/azimut_hotel.glb":         {-7.5, 7, 0, 28, -15, 15},
 	"models/bench.glb":                {-0.45, 0.45, -0.325, 0.325, -1.3, 1.3},
 	"models/bridge_deck.glb":          {-80, 80, -0.9, 0.9, -3, 3},
@@ -149,11 +151,17 @@ var defaultModelBounds = map[string]localBounds{
 	"models/supra_restaurant.glb":     {-8.7, 5.5, 0, 7.5, -6.5, 6.5},
 	"models/tanker.glb":               {-3.5, 3.5, -0.2, 10.25, -17.1, 17.1},
 	"models/tiger_statue.glb":         {-1.8, 1.886, 0, 2.35, -1.2, 1.2},
+	"models/tow_truck.glb":            {-1.31, 1.31, 0, 2.94, -3.81, 3.19},
 	"models/yacht_club_boathouse.glb": {-3.5, 3.5, -2.25, 2.25, -4.5, 4.5},
 	"models/yacht_club_pier.glb":      {-15, 15, -0.35, 0.35, -4, 4},
 }
 
 var defaultCompoundColliders = map[string][]localBounds{
+	"models/autoservice_temp.glb": {
+		{-8, 8, 0, 6.5, -11, -4.5},
+		{-8, 8, 0, 6.5, 4.5, 11},
+		{5.5, 8, 0, 6.5, -4.5, 4.5},
+	},
 	"models/dynamo_stadium.glb": {
 		{-18.625, -9.5, 0, 9.5, -27.75, 27.75},
 		{9.5, 18, 0, 9.5, -27.75, 27.75},
@@ -198,6 +206,13 @@ func loadWorldMapConfig() worldMapConfig {
 			"car_2": 1510.0,
 			"car_3": 1450.0,
 			"car_4": 1450.0,
+		},
+		vehicleGroundY: map[string]float64{
+			"car_0": 0.02,
+			"car_1": 0.02,
+			"car_2": 0.13,
+			"car_3": 0.27,
+			"car_4": 0.02,
 		},
 		fortress: fortressCoords{x: 127.87, z: -124.43, radius: 6.0},
 		playerBounds: worldBoundsRect{
@@ -257,8 +272,9 @@ func loadWorldMapConfig() worldMapConfig {
 	var parsed struct {
 		Terrain  []rawEntity
 		Vehicles []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID   string   `json:"id"`
+			Name string   `json:"name"`
+			Y    *float64 `json:"y"`
 		} `json:"vehicles"`
 		Interactables []struct {
 			ID     string  `json:"id"`
@@ -305,6 +321,11 @@ func loadWorldMapConfig() worldMapConfig {
 		}
 		cfg.vehicleIDs = append(cfg.vehicleIDs, v.ID)
 		cfg.vehicleMasses[v.ID] = inferCarMassFromName(v.Name)
+		if v.Y != nil && IsFinite(*v.Y) {
+			cfg.vehicleGroundY[v.ID] = *v.Y
+		} else if _, ok := cfg.vehicleGroundY[v.ID]; !ok {
+			cfg.vehicleGroundY[v.ID] = AutoServiceBayY
+		}
 	}
 
 	for _, it := range parsed.Interactables {
@@ -1941,6 +1962,138 @@ func (pm *PoliceManager) resolveFootCopWorldCollision(x, z float64) (float64, fl
 	}
 
 	return px, pz, hitAny
+}
+
+// pointHitsWorldColliders checks whether a 2D circle at ground level overlaps any blocking world collider.
+func pointHitsWorldColliders(x, z, radius float64, colliders []worldCollider) bool {
+	const entityY = 0.0
+	for _, col := range colliders {
+		if col.minY > entityY+1.8 || entityY >= col.height-0.52 {
+			continue
+		}
+		if col.isCircle {
+			if math.Hypot(x-col.x, z-col.z) < col.radius+radius {
+				return true
+			}
+			continue
+		}
+		dx := x - col.x
+		dz := z - col.z
+		if col.rotY != 0 {
+			cosY := math.Cos(col.rotY)
+			sinY := math.Sin(col.rotY)
+			dx, dz = dx*cosY-dz*sinY, dx*sinY+dz*cosY
+		}
+		clampedX := math.Max(-col.halfW, math.Min(col.halfW, dx))
+		clampedZ := math.Max(-col.halfD, math.Min(col.halfD, dz))
+		diffX := dx - clampedX
+		diffZ := dz - clampedZ
+		if diffX*diffX+diffZ*diffZ < radius*radius {
+			return true
+		}
+	}
+	return false
+}
+
+// segmentClearOfWorldColliders samples a 2D segment every 0.5m against blocking world colliders.
+func segmentClearOfWorldColliders(x1, z1, x2, z2, radius float64, colliders []worldCollider) bool {
+	dist := math.Hypot(x2-x1, z2-z1)
+	if dist <= 1e-6 {
+		return !pointHitsWorldColliders(x1, z1, radius, colliders)
+	}
+	steps := int(math.Ceil(dist / 0.5))
+	if steps < 1 {
+		steps = 1
+	}
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		px := x1 + (x2-x1)*t
+		pz := z1 + (z2-z1)*t
+		if pointHitsWorldColliders(px, pz, radius, colliders) {
+			return false
+		}
+	}
+	return true
+}
+
+// resolvePointAgainstWorldColliders pushes a 2D circle out of colliders and clamps it inside bounds.
+func resolvePointAgainstWorldColliders(x, z, radius float64, bounds worldBoundsRect, colliders []worldCollider) (float64, float64) {
+	px, pz := x, z
+	const entityY = 0.0
+	for pass := 0; pass < 3; pass++ {
+		for _, col := range colliders {
+			if col.minY > entityY+1.8 || entityY >= col.height-0.52 {
+				continue
+			}
+			if col.isCircle {
+				dx := px - col.x
+				dz := pz - col.z
+				dist := math.Hypot(dx, dz)
+				minDist := col.radius + radius
+				if dist < minDist {
+					nx, nz := 1.0, 0.0
+					if dist > 1e-4 {
+						nx, nz = dx/dist, dz/dist
+					}
+					px = col.x + nx*minDist
+					pz = col.z + nz*minDist
+				}
+				continue
+			}
+			dx := px - col.x
+			dz := pz - col.z
+			hasRot := col.rotY != 0
+			if hasRot {
+				cosY := math.Cos(col.rotY)
+				sinY := math.Sin(col.rotY)
+				dx, dz = dx*cosY-dz*sinY, dx*sinY+dz*cosY
+			}
+			clampedX := math.Max(-col.halfW, math.Min(col.halfW, dx))
+			clampedZ := math.Max(-col.halfD, math.Min(col.halfD, dz))
+			diffX := dx - clampedX
+			diffZ := dz - clampedZ
+			distSq := diffX*diffX + diffZ*diffZ
+			if distSq < radius*radius {
+				dist := math.Sqrt(distSq)
+				var pushX, pushZ float64
+				if dist > 1e-4 {
+					overlap := radius - dist
+					pushX = (diffX / dist) * overlap
+					pushZ = (diffZ / dist) * overlap
+				} else {
+					penX := col.halfW + radius - math.Abs(dx)
+					penZ := col.halfD + radius - math.Abs(dz)
+					if penX < penZ {
+						if dx >= 0 {
+							pushX = penX
+						} else {
+							pushX = -penX
+						}
+					} else {
+						if dz >= 0 {
+							pushZ = penZ
+						} else {
+							pushZ = -penZ
+						}
+					}
+				}
+				if hasRot {
+					cosY := math.Cos(col.rotY)
+					sinY := math.Sin(col.rotY)
+					px += pushX*cosY + pushZ*sinY
+					pz += -pushX*sinY + pushZ*cosY
+				} else {
+					px += pushX
+					pz += pushZ
+				}
+			}
+		}
+		if bounds.maxX > bounds.minX && bounds.maxZ > bounds.minZ {
+			px = math.Max(bounds.minX, math.Min(bounds.maxX, px))
+			pz = math.Max(bounds.minZ, math.Min(bounds.maxZ, pz))
+		}
+	}
+	return px, pz
 }
 
 func (pm *PoliceManager) computeSafeExitPose(car *CarState, pc *policeCarEntity) (exitX, exitZ, exitYaw float64) {

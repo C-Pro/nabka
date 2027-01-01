@@ -1,4 +1,5 @@
 import { VehicleSnapshotBuffer, resetVehiclePose } from './vehicle-motion.js';
+import { serializeDents, deserializeDents, dentsEqual, isVehicleImmobilized } from './vehicle-damage.js';
 import { MsgPackCodec } from './msgpack.js';
 import {
     GAME_STATE,
@@ -11,12 +12,13 @@ import {
     applyPoliceChaseEvent,
     startPoliceFineSequenceState,
     endPoliceFineSequenceState,
-    resetPoliceState
+    resetPoliceState,
+    resetAutoServiceState
 } from './state.js';
 import { SoundManager } from './audio.js';
 import { TextureFactory } from './textures.js';
 import { World } from './world.js';
-import { Player, toggleVehicleDrive, revalidatePlayerSpawn, replicatePoliceState, clearPoliceEntities } from './entities.js';
+import { Player, toggleVehicleDrive, revalidatePlayerSpawn, replicatePoliceState, clearPoliceEntities, replicateAutoServiceState, clearAutoServiceEntities } from './entities.js';
 import {
     showToast,
     triggerPlayerSpeech,
@@ -32,6 +34,13 @@ import { triggerCameraShake } from './camera-effects.js';
 import { consumeAbility } from './quests.js';
 import { getVladivostokDateParts } from './noon-cannon.js';
 import { PhysicsEngine, SEA_SURFACE_Y, MIN_SWIM_X, getWaterDepthAt, applyVehicleImpulse, getMinVehicleCircleGap } from './physics.js';
+
+function applyVehicleDents(car, rawDents) {
+    if (!car) return;
+    const next = deserializeDents(rawDents);
+    if (dentsEqual(car.dents, next)) return;
+    car.dents = next;
+}
 
 export function hashUsernameColor(username) {
     const palette = ['#38bdf8', '#fbbf24', '#34d399', '#f472b6', '#a78bfa', '#fb7185', '#2dd4bf'];
@@ -69,6 +78,29 @@ export const MultiplayerClient = {
     handledNoonDates: new Set(),
     lastPoliceStateSequence: 0,
     lastVehicleImpulseSequence: 0,
+    _awaitingReconnectBaseline: false,
+    _reconnectBaselineFallbackTimer: null,
+
+    setReconnecting(flag) {
+        this.isReconnecting = Boolean(flag);
+        GAME_STATE.isReconnecting = this.isReconnecting;
+    },
+
+    clearReconnectBaselineFallback() {
+        if (this._reconnectBaselineFallbackTimer) {
+            clearTimeout(this._reconnectBaselineFallbackTimer);
+            this._reconnectBaselineFallbackTimer = null;
+        }
+    },
+
+    finishReconnectBaseline(sendSnapshot = true) {
+        this.clearReconnectBaselineFallback();
+        if (!this._awaitingReconnectBaseline) return;
+        this._awaitingReconnectBaseline = false;
+        if (sendSnapshot && GAME_STATE.isConnected) {
+            this.sendMoveSnapshot(true);
+        }
+    },
 
     getSessionToken(username) {
         if (!username) return '';
@@ -426,7 +458,9 @@ export const MultiplayerClient = {
         this.updateOnlineRosterUI();
         renderMoneyHUD(GAME_STATE.money);
         this.appendChatSystemMessage(statusLabel || `Подключён к серверу Набки как @${username}`);
-        this.sendMoveSnapshot(true);
+        if (!this._awaitingReconnectBaseline) {
+            this.sendMoveSnapshot(true);
+        }
 
         if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
         this.keepAliveTimer = setInterval(() => {
@@ -558,10 +592,14 @@ export const MultiplayerClient = {
         GAME_STATE.isCannonFirePending = false;
         this.lastPoliceStateSequence = 0;
         this.lastVehicleImpulseSequence = 0;
+        this._awaitingReconnectBaseline = false;
+        this.clearReconnectBaselineFallback();
+        this.setReconnecting(false);
         if (Array.isArray(World.vehicles)) {
             World.vehicles.forEach(v => { v.lastImpulseSequence = undefined; });
         }
         clearPoliceEntities();
+        clearAutoServiceEntities();
         resetPoliceState(GAME_STATE);
         SoundManager.stopPoliceSiren?.();
         updatePolicePursuitBanner(false);
@@ -589,16 +627,19 @@ export const MultiplayerClient = {
         SoundManager.ensureInit();
         this.stopLocalBridgeMode();
         this.hideLoginError();
+        this._awaitingReconnectBaseline = false;
+        this.clearReconnectBaselineFallback();
 
         if (!isReconnect) {
             this.reconnectAttempts = 0;
-            this.isReconnecting = false;
+            this.setReconnecting(false);
             this.lastPoliceStateSequence = 0;
             this.lastVehicleImpulseSequence = 0;
             if (Array.isArray(World.vehicles)) {
                 World.vehicles.forEach(v => { v.lastImpulseSequence = undefined; });
             }
             clearPoliceEntities();
+            clearAutoServiceEntities();
             resetPoliceState(GAME_STATE);
             SoundManager.stopPoliceSiren?.();
             updatePolicePursuitBanner(false);
@@ -652,7 +693,7 @@ export const MultiplayerClient = {
             this.setConnectingUI(false);
             const canRetry = (this.isReconnecting || isReconnect) && this.reconnectAttempts < this.maxReconnectAttempts;
             if (canRetry) {
-                this.isReconnecting = true;
+                this.setReconnecting(true);
                 this.reconnectAttempts++;
                 const delay = Math.min(8000, Math.round(500 * Math.pow(1.5, this.reconnectAttempts - 1)));
                 if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
@@ -661,7 +702,7 @@ export const MultiplayerClient = {
                 }, delay);
                 return;
             }
-            this.isReconnecting = false;
+            this.setReconnecting(false);
             this.reconnectAttempts = 0;
             if (this.reconnectTimer) {
                 clearTimeout(this.reconnectTimer);
@@ -749,7 +790,7 @@ export const MultiplayerClient = {
             // 1. Session replaced by another connection (terminal: do not auto-reconnect)
             const isSessionReplaced = event.code === 4408 || (event.reason && event.reason.includes('session replaced'));
             if (isSessionReplaced) {
-                this.isReconnecting = false;
+                this.setReconnecting(false);
                 this.reconnectAttempts = 0;
                 if (this.reconnectTimer) {
                     clearTimeout(this.reconnectTimer);
@@ -771,7 +812,7 @@ export const MultiplayerClient = {
             const isNameTaken = event.code === 4409 || (event.reason && event.reason.includes('taken'));
             if (isNameTaken) {
                 this.clearSessionToken(username);
-                this.isReconnecting = false;
+                this.setReconnecting(false);
                 this.reconnectAttempts = 0;
                 if (this.reconnectTimer) {
                     clearTimeout(this.reconnectTimer);
@@ -793,7 +834,7 @@ export const MultiplayerClient = {
             const canRetry = (openedSuccessfully || this.isReconnecting) && this.reconnectAttempts < this.maxReconnectAttempts;
             if (canRetry) {
                 GAME_STATE.isConnected = false;
-                this.isReconnecting = true;
+                this.setReconnecting(true);
                 this.reconnectAttempts++;
 
                 if (typeof document !== 'undefined') {
@@ -812,7 +853,7 @@ export const MultiplayerClient = {
             }
 
             // 5. Max retry attempts exhausted or never opened
-            this.isReconnecting = false;
+            this.setReconnecting(false);
             this.reconnectAttempts = 0;
             if (this.reconnectTimer) {
                 clearTimeout(this.reconnectTimer);
@@ -863,7 +904,32 @@ export const MultiplayerClient = {
                     }
                     this.lastPoliceStateSequence = 0;
                     this.lastVehicleImpulseSequence = 0;
+                    this.lastSentState = null;
+                    this._awaitingReconnectBaseline = false;
+                    this.clearReconnectBaselineFallback();
                     GAME_STATE.policeStateSequence = -1;
+                    GAME_STATE.autoServiceSequence = -1;
+                    if (GAME_STATE.serviceLockedCars instanceof Set) {
+                        GAME_STATE.serviceLockedCars.clear();
+                    }
+                    GAME_STATE.autoServiceState = null;
+                    if (Array.isArray(World.vehicles)) {
+                        for (const car of World.vehicles) {
+                            car.snapshotBuffer = null;
+                            car.lastImpulseSequence = undefined;
+                            car.isServiceControlled = false;
+                            car.servicePhase = null;
+                            car.targetX = car.targetY = car.targetZ = car.targetYaw = undefined;
+                            if (car !== GAME_STATE.inVehicle) {
+                                car.netTarget = null;
+                                applyVehicleDents(car, undefined);
+                            }
+                        }
+                    }
+                    if (this.isReconnecting && GAME_STATE.inVehicle) {
+                        applyVehicleDents(GAME_STATE.inVehicle, undefined);
+                        this._awaitingReconnectBaseline = true;
+                    }
                     if (GAME_STATE.activePoliceEncounter || (GAME_STATE.policeFineSequence && GAME_STATE.policeFineSequence.active)) {
                         closeNpcDialogue({ force: true });
                     } else {
@@ -926,7 +992,7 @@ export const MultiplayerClient = {
                     }
                     if (this.isReconnecting) {
                         showToast(`🟢 Соединение с Набкой восстановлено!`, 'emerald');
-                        this.isReconnecting = false;
+                        this.setReconnecting(false);
                         this.reconnectAttempts = 0;
                         if (this.reconnectTimer) {
                             clearTimeout(this.reconnectTimer);
@@ -970,6 +1036,29 @@ export const MultiplayerClient = {
                         toggleVehicleDrive(car, (force) => this.sendMoveSnapshot(force), { force: true });
                     }
 
+                    // Accept authoritative damage and immobilized pose reconciliation for our own vehicle.
+                    if (car && car === GAME_STATE.inVehicle && (!driver || driver === GAME_STATE.username)) {
+                        applyVehicleDents(car, msg.dents);
+                        if (isVehicleImmobilized(car)) {
+                            const srvX = Number(msg.x);
+                            const srvZ = Number(msg.z);
+                            if (Number.isFinite(srvX) && Number.isFinite(srvZ) && Math.hypot((car.x || 0) - srvX, (car.z || 0) - srvZ) > 0.5) {
+                                const srvY = (msg.y !== undefined && Number.isFinite(Number(msg.y)))
+                                    ? Number(msg.y)
+                                    : ((car.spawnY !== undefined && Number.isFinite(car.spawnY)) ? car.spawnY : 0.02);
+                                car.x = srvX;
+                                car.y = srvY;
+                                car.z = srvZ;
+                                if (Number.isFinite(Number(msg.yaw))) car.yaw = Number(msg.yaw);
+                                car.vx = car.vz = car.yawRate = car.speed = 0;
+                                car.isDrifting = false;
+                                car.group?.position?.set(car.x, car.y, car.z);
+                                if (car.group?.rotation) car.group.rotation.y = car.yaw;
+                                resetVehiclePose(car);
+                            }
+                        }
+                    }
+
                     if (!driver) {
                         if (car && GAME_STATE.inVehicle !== car) {
                             if (car.remoteDriver) {
@@ -996,6 +1085,7 @@ export const MultiplayerClient = {
                             car.isDrifting = false;
                             car.tractionLoss = 0;
                             car.snapshotBuffer = null;
+                            applyVehicleDents(car, msg.dents);
                             resetVehiclePose(car);
                             if (car.headBeam) {
                                 car.headBeam.intensity = msg.lights ? 1.8 : 0;
@@ -1124,6 +1214,44 @@ export const MultiplayerClient = {
                     this.lastPoliceStateSequence = seq;
                 }
                 replicatePoliceState(msg);
+                if (this._awaitingReconnectBaseline) {
+                    // Wait for autoservice_state before releasing reconnect barrier; fallback for older servers.
+                    this.clearReconnectBaselineFallback();
+                    this._reconnectBaselineFallbackTimer = setTimeout(() => {
+                        this._reconnectBaselineFallbackTimer = null;
+                        this.finishReconnectBaseline(true);
+                    }, 500);
+                }
+                break;
+            }
+            case 'autoservice_state': {
+                replicateAutoServiceState(msg);
+                if (this._awaitingReconnectBaseline) {
+                    this.finishReconnectBaseline(true);
+                }
+                break;
+            }
+            case 'service_repair_result': {
+                if (msg.money !== undefined && msg.money !== null) {
+                    GAME_STATE.money = Number(msg.money);
+                    renderMoneyHUD(GAME_STATE.money);
+                }
+                const text = String(msg.message || (msg.accepted ? 'Автомобиль принят в Автосервис «Темп»' : 'Ремонт недоступен'));
+                showToast(msg.accepted ? `🔧 ${text}` : `⚠️ ${text}`, msg.accepted ? 'emerald' : 'amber', 4000);
+                if (msg.accepted && msg.car_id && GAME_STATE.inVehicle && GAME_STATE.inVehicle.id === msg.car_id) {
+                    const car = GAME_STATE.inVehicle;
+                    const hasServerExit = Number.isFinite(Number(msg.exit_x)) && Number.isFinite(Number(msg.exit_z));
+                    const exitPos = hasServerExit
+                        ? {
+                            x: Number(msg.exit_x),
+                            z: Number(msg.exit_z),
+                            yaw: Number.isFinite(Number(msg.exit_yaw)) ? Number(msg.exit_yaw) : (car.yaw || 0)
+                        }
+                        : (msg.tow
+                            ? { x: car.x + Math.cos(car.yaw || 0) * 2.8, z: car.z - Math.sin(car.yaw || 0) * 2.8, yaw: car.yaw || 0 }
+                            : { x: 240, z: -135, yaw: Math.PI });
+                    toggleVehicleDrive(car, null, { force: true, silent: true, skipSnapshot: true, exitPos });
+                }
                 break;
             }
             case 'police_encounter_start': {
@@ -1412,6 +1540,7 @@ export const MultiplayerClient = {
                         }
                         if (!car.snapshotBuffer.push(msg, now)) return;
                         car.remoteDriver = this.username;
+                        applyVehicleDents(car, msg.dents);
                         car.netTarget = {
                             x: Number(msg.x) || 0,
                             y: (msg.y !== undefined && Number.isFinite(Number(msg.y)))
@@ -1802,7 +1931,22 @@ export const MultiplayerClient = {
         });
     },
 
+    sendServiceRepairRequest(carId, tow = false) {
+        if (!GAME_STATE.isConnected) {
+            showToast('⚠️ Нет соединения с сервером', 'amber');
+            return false;
+        }
+        if (!this.ws || this.ws.readyState !== 1) return false;
+        this.safeSend(MsgPackCodec.encode({
+            type: 'service_repair_request',
+            car_id: String(carId || ''),
+            tow: Boolean(tow)
+        }));
+        return true;
+    },
+
     sendMoveSnapshot(force = false) {
+        if (this._awaitingReconnectBaseline) return;
         if (!GAME_STATE.isConnected) return;
         if (!this.isLocalBridge && (!this.ws || this.ws.readyState !== 1)) return;
         if (!Player.position || !Player.velocity) return;
@@ -1831,6 +1975,11 @@ export const MultiplayerClient = {
                 drift: Boolean(isDrifting),
                 lights: Boolean(GAME_STATE.headlightsOn)
             };
+            const dents = serializeDents(car.dents);
+            if (dents) state.dents = dents;
+
+            const prevDents = this.lastSentState ? this.lastSentState.dents : undefined;
+            const dentsChanged = !dentsEqual(prevDents, dents);
 
             const changed = force || heartbeatDue || !this.lastSentState ||
                 this.lastSentState.mode !== 'driving' ||
@@ -1841,7 +1990,8 @@ export const MultiplayerClient = {
                 Math.abs((this.lastSentState.vz || 0) - state.vz) > 0.05 ||
                 Math.abs((this.lastSentState.yaw_rate || 0) - state.yaw_rate) > 0.01 ||
                 this.lastSentState.lights !== state.lights ||
-                this.lastSentState.drift !== state.drift;
+                this.lastSentState.drift !== state.drift ||
+                dentsChanged;
 
             if (changed) {
                 if (this.isLocalBridge) {

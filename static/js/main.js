@@ -3,10 +3,10 @@ import { smoothingAlpha } from './vehicle-motion.js';
 import { GAME_STATE, DEFAULT_WALK_PITCH, loadGameData } from './state.js';
 import { World } from './world.js';
 import { getSeabedHeightAt, SEA_SURFACE_Y, POLICE_SPEED_LIMIT_KMH } from './physics.js';
-import { Player, Dunya, createJDMCar, toggleVehicleDrive, initPromenadeNPCs, selectValidSpawnPoint, updateWorldVehicles, updatePoliceEntities } from './entities.js';
+import { Player, Dunya, createJDMCar, toggleVehicleDrive, initPromenadeNPCs, selectValidSpawnPoint, updateWorldVehicles, updatePoliceEntities, updateAutoServiceEntities } from './entities.js';
 import { MultiplayerClient } from './network.js';
 import { bindInputControls } from './input.js';
-import { checkProximityInteractions, updateScreenProjections, drawGTARadar, showLocalLabels, showToast, renderMoneyHUD } from './ui.js';
+import { checkProximityInteractions, updateScreenProjections, drawGTARadar, showLocalLabels, showToast, renderMoneyHUD, updateAutoServiceBanner } from './ui.js';
 import { ModelLoader } from './models.js';
 import { applyCameraShake, removeCameraShake, triggerCameraShake } from './camera-effects.js';
 import { NoonCannonScheduler } from './noon-cannon.js';
@@ -164,6 +164,7 @@ function gameLoop() {
     if (GAME_STATE.isConnected || MultiplayerClient.isReconnecting || MultiplayerClient.hasEnteredWorld) {
         Player.update(dt, MultiplayerClient.remotePlayers);
         updatePoliceEntities(dt, elapsed, MultiplayerClient.remotePlayers);
+        updateAutoServiceEntities(dt, elapsed);
         updateWorldVehicles(dt, activeWorldMap);
         Dunya.update(dt, elapsed, Player.position);
     }
@@ -197,6 +198,10 @@ function gameLoop() {
         interactables: World.interactables,
         dunya: Dunya,
         worldMap: activeWorldMap
+    });
+    updateAutoServiceBanner({
+        playerPos: Player.position,
+        vehicles: World.vehicles
     });
     const policeCopsList = GAME_STATE.policeCops instanceof Map ? Array.from(GAME_STATE.policeCops.values()) : [];
     const policeCarsList = GAME_STATE.policeCars instanceof Map ? Array.from(GAME_STATE.policeCars.values()) : [];

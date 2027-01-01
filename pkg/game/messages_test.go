@@ -1,8 +1,10 @@
 package game
 
 import (
+	"bytes"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/vmihailenco/msgpack/v5"
@@ -597,6 +599,157 @@ func TestPoliceMsgPackZeroAndNegativeValues(t *testing.T) {
 	for _, k := range []string{"dvx", "dvz", "dyaw_rate", "police_mass", "player_mass", "sequence"} {
 		if _, ok := impMap[k]; !ok {
 			t.Fatalf("expected key %q present on zero vehicle_impulse, got %+v", k, impMap)
+		}
+	}
+}
+
+func TestDrivingMoveDentsValidation(t *testing.T) {
+	baseMove := func(dents any) map[string]any {
+		m := map[string]any{
+			"type":   "move",
+			"mode":   "driving",
+			"car_id": "car_0",
+			"x":      1.0,
+			"y":      0.02,
+			"z":      2.0,
+			"speed":  12.0,
+			"yaw":    0.5,
+			"drift":  false,
+			"lights": true,
+		}
+		if dents != nil {
+			m["dents"] = dents
+		}
+		return m
+	}
+
+	// Valid dent record is accepted and copied.
+	validDents := [][]float64{{1.43, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0}}
+	b, err := msgpack.Marshal(baseMove(validDents))
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	out, err := ParseDrivingMove(b, "vasya")
+	if err != nil {
+		t.Fatalf("unexpected parse error for valid dents: %v", err)
+	}
+	if len(out.Dents) != 1 || len(out.Dents[0]) != 8 || out.Dents[0][0] != 1.43 || out.Dents[0][5] != 0.28 {
+		t.Fatalf("unexpected parsed dents: %+v", out.Dents)
+	}
+	// Mutating the input slice directly passed to validateVehicleDents must not affect output.
+	directInput := [][]float64{{1.43, 0.2, 1.8, 0.45, 0.9, 0.28, 0, 0}}
+	copied, err := validateVehicleDents(directInput)
+	if err != nil {
+		t.Fatalf("unexpected validateVehicleDents error: %v", err)
+	}
+	directInput[0][0] = 99
+	if copied[0][0] != 1.43 {
+		t.Fatalf("expected defensive copy from validateVehicleDents, got %+v", copied)
+	}
+
+	// Accept integer zero, negative integers, float32, and float64 inside dents.
+	mixedMsg := baseMove([][]any{{int8(1), int8(-2), float32(1.5), float64(0.45), int8(0), float32(0.25), int8(0), int8(-1)}})
+	mb, err := msgpack.Marshal(mixedMsg)
+	if err != nil {
+		t.Fatalf("marshal mixed error: %v", err)
+	}
+	mout, err := ParseDrivingMove(mb, "vasya")
+	if err != nil {
+		t.Fatalf("expected mixed numeric dent types to be accepted, got %v", err)
+	}
+	if mout.Dents[0][1] != -2 || mout.Dents[0][4] != 0 || mout.Dents[0][7] != -1 {
+		t.Fatalf("unexpected mixed decoded values: %+v", mout.Dents[0])
+	}
+
+	// Reject malformed wire types including null elements, outer null, strings, booleans, and oversized headers.
+	strictInvalid := []struct {
+		name  string
+		dents any
+	}{
+		{"null_element", [][]any{{1.0, nil, 1.0, 0.2, 0.0, 0.0, 0.0, 0.0}}},
+		{"string_element", [][]any{{1.0, "0.2", 1.0, 0.2, 0.0, 0.0, 0.0, 0.0}}},
+		{"bool_element", [][]any{{1.0, true, 1.0, 0.2, 0.0, 0.0, 0.0, 0.0}}},
+		{"outer_not_array", "oops"},
+		{"inner_not_array", []any{"oops"}},
+	}
+	for _, tc := range strictInvalid {
+		raw, err := msgpack.Marshal(baseMove(tc.dents))
+		if err != nil {
+			t.Fatalf("%s: marshal error: %v", tc.name, err)
+		}
+		if _, err := ParseDrivingMove(raw, "vasya"); err == nil {
+			t.Fatalf("%s: expected strict decode error, got none", tc.name)
+		}
+	}
+
+	// Explicit outer null must also be rejected (omitted means undamaged).
+	outerNull := baseMove(nil)
+	outerNull["dents"] = nil
+	if raw, err := msgpack.Marshal(outerNull); err == nil {
+		if _, err := ParseDrivingMove(raw, "vasya"); err == nil {
+			t.Fatalf("outer_null: expected strict decode error, got none")
+		}
+	}
+
+	// Oversized array header (e.g. length 4096) with no elements must be rejected immediately before allocation.
+	oversizedMap := []byte{
+		0x8b, // fixmap(11)
+		0xa4, 't', 'y', 'p', 'e', 0xa4, 'm', 'o', 'v', 'e',
+		0xa4, 'm', 'o', 'd', 'e', 0xa7, 'd', 'r', 'i', 'v', 'i', 'n', 'g',
+		0xa6, 'c', 'a', 'r', '_', 'i', 'd', 0xa5, 'c', 'a', 'r', '_', '0',
+		0xa1, 'x', 0x00,
+		0xa1, 'y', 0x00,
+		0xa1, 'z', 0x00,
+		0xa5, 's', 'p', 'e', 'e', 'd', 0x00,
+		0xa3, 'y', 'a', 'w', 0x00,
+		0xa5, 'd', 'r', 'i', 'f', 't', 0xc2,
+		0xa6, 'l', 'i', 'g', 'h', 't', 's', 0xc3,
+		0xa5, 'd', 'e', 'n', 't', 's', 0xdc, 0x10, 0x00, // array16(4096) with empty payload
+	}
+	if _, err := ParseDrivingMove(oversizedMap, "vasya"); err == nil {
+		t.Fatalf("oversized_header: expected immediate error before allocation")
+	}
+
+	// Test vehicleDents.DecodeMsgpack directly on truncated oversized array header and verify exact length-limit error.
+	var vd vehicleDents
+	err = vd.DecodeMsgpack(msgpack.NewDecoder(bytes.NewReader([]byte{0xdc, 0x10, 0x00})))
+	if err == nil || !strings.Contains(err.Error(), "exceed maximum") {
+		t.Fatalf("expected length-limit error from DecodeMsgpack, got: %v", err)
+	}
+
+	// Omitting dents is valid and yields nil.
+	b, _ = msgpack.Marshal(baseMove(nil))
+	out, err = ParseDrivingMove(b, "vasya")
+	if err != nil || out.Dents != nil {
+		t.Fatalf("expected nil dents without field, got dents=%+v err=%v", out.Dents, err)
+	}
+
+	tooMany := make([][]float64, MaxVehicleDents+1)
+	for i := range tooMany {
+		tooMany[i] = []float64{1.0, 0.0, 1.0, 0.2, 0.0, 0.0, 0, 0}
+	}
+	invalidCases := []struct {
+		name  string
+		dents [][]float64
+	}{
+		{"too_many", tooMany},
+		{"short_record", [][]float64{{1, 2, 3}}},
+		{"nan_value", [][]float64{{math.NaN(), 0, 1, 0.2, 0, 0, 0, 0}}},
+		{"radius_low", [][]float64{{0, 0, 0.05, 0.2, 0, 0, 0, 0}}},
+		{"radius_high", [][]float64{{0, 0, 9, 0.2, 0, 0, 0, 0}}},
+		{"position_far", [][]float64{{0, 9, 1, 0.2, 0, 0, 0, 0}}},
+		{"depth_high", [][]float64{{0, 0, 1, 5, 0, 0, 0, 0}}},
+		{"bend_high", [][]float64{{0, 0, 1, 0.2, 4, 0, 0, 0}}},
+		{"pole_radius_high", [][]float64{{0, 0, 1, 0.2, 0, 2, 0, 0}}},
+		{"normal_out_of_range", [][]float64{{0, 0, 1, 0.2, 0, 0, 2, 0}}},
+	}
+	for _, tc := range invalidCases {
+		b, err := msgpack.Marshal(baseMove(tc.dents))
+		if err != nil {
+			t.Fatalf("%s: marshal error: %v", tc.name, err)
+		}
+		if _, err := ParseDrivingMove(b, "vasya"); err == nil {
+			t.Fatalf("%s: expected validation error, got none", tc.name)
 		}
 	}
 }

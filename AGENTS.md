@@ -13,13 +13,14 @@ The development direction is a consistent shared world managed by a stateful Go 
 - `pkg/game/client.go`: connection reads and writes, message handling, and connection lifecycle.
 - `pkg/game/hub.go`: multiplayer coordination and state access.
 - `pkg/game/police.go` and `pkg/game/police_test.go`: authoritative police simulation and its game-rule tests.
+- `pkg/game/autoservice.go` and `pkg/game/autoservice_test.go`: authoritative «Автосервис Темп» repair bay, tow truck routing, 5-minute abandoned wreck auto-tow, and post-repair parking.
 - `pkg/game/types.go`: MessagePack types, parsing, and validation.
 - `pkg/game/messages_test.go` and `pkg/game/server_test.go`: protocol validation and server integration tests.
 - `static/`: browser application and assets; `static/index.html` is the page entry point.
   - `static/css/`: stylesheets (`main.css`, `tailwind.css`).
   - `static/data/`: shared world map (`world_map.json`), NPC dialogue data (`npc_dialogues.json`), and police dialogue data (`police_dialogues.json`).
   - `static/models/`: binary glTF 2.0 (`.glb`) 3D models editable in Blockbench or Blender.
-  - `static/js/`: ES modules (`main.js`, `msgpack.js`, `physics.js`, `vehicle-motion.js`, `bunnyhop.js`, `state.js`, `network.js`, `world.js`, `entities.js`, `models.js`, `ui.js`, `input.js`, `audio.js`, `textures.js`).
+  - `static/js/`: ES modules (`main.js`, `msgpack.js`, `physics.js`, `vehicle-motion.js`, `vehicle-damage.js`, `vehicle-damage-mesh.js`, `bunnyhop.js`, `state.js`, `network.js`, `world.js`, `entities.js`, `models.js`, `ui.js`, `input.js`, `audio.js`, `textures.js`).
   - `static/tests/`: Bun unit tests (`*.test.js`).
 - `editor/`: standalone visual 3D map and `.glb` model editor (`index.html`, `editor.js`, `export_glb.js`, `server.js`), excluded from the embedded Go server binary and Docker image.
 - `e2e/`: Node-based multiplayer and browser end-to-end suites (`run.mjs`, `lib/`, and `tiers/`).
